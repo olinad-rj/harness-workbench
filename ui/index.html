@@ -1,0 +1,535 @@
+<!DOCTYPE html>
+<html lang="pt-BR" dir="ltr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Harness Workbench</title>
+  <link rel="icon" type="image/png" href="icon.png" />
+  <link rel="stylesheet" href="theme.css" />
+</head>
+<body>
+
+  <div class="app-container">
+
+    <!-- Top Header Bar -->
+    <header class="top-header">
+      <div class="brand-section">
+        <div class="brand">
+          <div class="brand-mark">
+            <img src="icon.png" alt="Harness Workbench" />
+          </div>
+          <span>Harness Workbench</span>
+        </div>
+        <span class="tag-pill">v1.1.0</span>
+      </div>
+
+      <div class="header-center">
+        <div class="proxy-status">
+          <div class="pulse-dot"></div>
+          <span>127.0.0.1:10100</span>
+        </div>
+        <button class="endpoint-chip" data-action="copyToClipboard" data-args='["http://127.0.0.1:10100/v1", "Base URL API v1"]' title="Copiar URL base da API">
+          <span>http://127.0.0.1:10100/v1</span>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
+            <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+          </svg>
+        </button>
+      </div>
+
+      <div class="header-actions">
+        <button class="btn-action" data-action="syncWithDSH" data-args='[]' title="Injetar Multi-Agentes e sincronizar no DeepSeek Harness">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon>
+          </svg>
+          <span>Aplicar no Harness</span>
+        </button>
+        <button class="btn-action" data-action="syncWithCodex" data-args='[]' title="Sincronizar catálogo e modelos com o Codex">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21.5 2v6h-6M2.5 22v-6h6M2 11.5a10 10 0 0 1 18.8-4.3M22 12.5a10 10 0 0 1-18.8 4.2"/>
+          </svg>
+          <span>Aplicar no Codex</span>
+        </button>
+        <button class="btn-round btn-round-restore" title="Restaurar Codex ao original" data-action="restoreCodexNative" data-args='[]'>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/>
+            <path d="M3 3v5h5"/>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- Horizontal Dashboard Grid (Left: Providers & Chain | Right: Live Data Viz) -->
+    <div class="dashboard-layout">
+
+      <!-- LEFT PANE: Fallback Engines & Cascade Controls -->
+      <div class="left-pane">
+        
+        <div class="section-label">
+          <span>Provedores</span>
+          <span id="labelProviderCount">4 disponíveis</span>
+        </div>
+
+        <!-- 1. NVIDIA NIM Free -->
+        <div class="btn-row prov-nvidia" role="button" tabindex="0" data-key-activate data-action="openModal" data-args='["modalNvidia"]'>
+          <div class="btn-row-main">
+            <span class="prov-logo"><img src="provider-icons/nvidia-color.svg" alt="" /></span>
+            <div class="btn-row-info">
+              <span class="btn-row-title">NVIDIA NIM Free</span>
+              <span class="btn-row-sub" id="subNvidia">Carregando modelos...</span>
+            </div>
+          </div>
+          <div class="btn-row-trail" data-stop>
+            <label class="switch-wrap" title="Ligar/Desligar NVIDIA NIM">
+              <input type="checkbox" id="switchNvidia" data-change-action="toggleProviderSwitch" data-args='["nvidia"]' />
+              <span class="switch-slider"></span>
+            </label>
+            <svg class="chevron-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 18l6-6-6-6"/></svg>
+          </div>
+        </div>
+
+        <!-- 2. OpenRouter Free -->
+        <div class="btn-row prov-openrouter" role="button" tabindex="0" data-key-activate data-action="openModal" data-args='["modalOpenRouter"]'>
+          <div class="btn-row-main">
+            <span class="prov-logo"><img src="provider-icons/openrouter-color.svg" alt="" /></span>
+            <div class="btn-row-info">
+              <span class="btn-row-title">OpenRouter Free</span>
+              <span class="btn-row-sub" id="subOpenRouter">Carregando modelos...</span>
+            </div>
+          </div>
+          <div class="btn-row-trail" data-stop>
+            <label class="switch-wrap" title="Ligar/Desligar OpenRouter Free">
+              <input type="checkbox" id="switchOpenRouter" data-change-action="toggleProviderSwitch" data-args='["openrouter"]' />
+              <span class="switch-slider"></span>
+            </label>
+            <svg class="chevron-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 18l6-6-6-6"/></svg>
+          </div>
+        </div>
+
+        <!-- 3. Nous Hermes Free -->
+        <div class="btn-row prov-hermes" role="button" tabindex="0" data-key-activate data-action="openModal" data-args='["modalHermes"]'>
+          <div class="btn-row-main">
+            <span class="prov-logo"><img src="provider-icons/hermes-amber.svg" alt="" /></span>
+            <div class="btn-row-info">
+              <span class="btn-row-title">Nous Hermes Free</span>
+              <span class="btn-row-sub" id="subHermes">Carregando modelos...</span>
+            </div>
+          </div>
+          <div class="btn-row-trail" data-stop>
+            <label class="switch-wrap" title="Ligar/Desligar Nous Hermes">
+              <input type="checkbox" id="switchHermes" data-change-action="toggleProviderSwitch" data-args='["hermes"]' />
+              <span class="switch-slider"></span>
+            </label>
+            <svg class="chevron-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 18l6-6-6-6"/></svg>
+          </div>
+        </div>
+
+        <!-- 4. OpenCode Free (Zen) -->
+        <div class="btn-row prov-opencode" role="button" tabindex="0" data-key-activate data-action="openModal" data-args='["modalOpenCode"]'>
+          <div class="btn-row-main">
+            <span class="prov-logo"><img src="provider-icons/opencode-violet.svg" alt="" /></span>
+            <div class="btn-row-info">
+              <span class="btn-row-title">OpenCode Free (Zen)</span>
+              <span class="btn-row-sub" id="subOpenCode">Carregando modelos...</span>
+            </div>
+          </div>
+          <div class="btn-row-trail" data-stop>
+            <label class="switch-wrap" title="Ligar/Desligar OpenCode">
+              <input type="checkbox" id="switchOpenCode" data-change-action="toggleProviderSwitch" data-args='["opencode"]' />
+              <span class="switch-slider"></span>
+            </label>
+            <svg class="chevron-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 18l6-6-6-6"/></svg>
+          </div>
+        </div>
+
+        <div class="section-label mt-4">
+          <span>Cascata e multiagentes</span>
+          <span>Ordem de prioridade</span>
+        </div>
+
+        <!-- 5. Super Fallback (todos os provedores) -->
+        <div class="btn-row btn-row-super" role="button" tabindex="0" data-key-activate data-action="openModal" data-args='["modalSuper"]'>
+          <div class="btn-row-main">
+            <div class="geo-indicator">
+              <div class="geo-shape square workbench"></div>
+            </div>
+            <div class="btn-row-info">
+              <span class="btn-row-title">Super Fallback</span>
+              <span class="btn-row-sub" id="subSuperCount">0 modelos combinados</span>
+              <div class="chain-strip" id="chainStrip" aria-label="Ordem da cascata"></div>
+            </div>
+          </div>
+          <div class="btn-row-trail" data-stop>
+            <label class="switch-wrap" title="Ligar/Desligar Super Fallback">
+              <input type="checkbox" id="switchSuper" data-change-action="toggleSuperSwitch" data-args='[]' />
+              <span class="switch-slider"></span>
+            </label>
+            <svg class="chevron-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 18l6-6-6-6"/></svg>
+          </div>
+        </div>
+
+        <!-- 6. Multi-Agents Engine (MCP) -->
+        <div class="btn-row" role="button" tabindex="0" data-key-activate data-action="openModal" data-args='["modalMultiAgents"]'>
+          <div class="btn-row-main">
+            <div class="geo-indicator">
+              <div class="geo-shape circle mcp"></div>
+            </div>
+            <div class="btn-row-info">
+              <span class="btn-row-title">Motor multiagente (MCP)</span>
+              <span class="btn-row-sub is-on" id="subMultiAgents">Subagentes ativos</span>
+            </div>
+          </div>
+          <div class="btn-row-trail" data-stop>
+            <label class="switch-wrap" title="Ligar/Desligar MCP Multi-Agentes">
+              <input type="checkbox" id="switchMultiAgents" data-change-action="toggleMultiAgentsSwitch" data-args='[]' />
+              <span class="switch-slider"></span>
+            </label>
+            <svg class="chevron-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 18l6-6-6-6"/></svg>
+          </div>
+        </div>
+
+      </div>
+
+      <!-- RIGHT PANE: Dark Mode Minimalist Data Visualizations (Photo Aesthetics) -->
+      <div class="right-pane">
+        
+        <!-- Full-Height Telemetry Card: Token Usage & Model Latencies -->
+        <div class="viz-card fill-1">
+          <div class="viz-header">
+            <div class="viz-title-group">
+              <span class="viz-title">Consumo de tokens</span>
+              <span class="viz-subtitle">(telemetria, latência e métricas em tempo real)</span>
+            </div>
+            <div class="row-center-gap-8">
+              <button class="btn-mini" id="btnRunBenchmark" data-action="runBenchmarkTest" data-args='[]' title="Executar teste de latência em todos os modelos da cascata">
+                <svg class="icon-inline" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon>
+                </svg>
+                <span>Testar latência</span>
+              </button>
+              <span class="usage-summary-pill"><span id="lblTotalTokens">0</span> tokens</span>
+              <button class="btn-mini" data-action="resetUsageCounters" data-args='[]' title="Zerar contagem de tokens">Zerar</button>
+            </div>
+          </div>
+          <div class="viz-body stack-clip" id="tokenChartContainer">
+            <!-- Cards de KPI e tabela preenchidos pelo JS -->
+          </div>
+        </div>
+
+      </div>
+
+    </div>
+
+    <!-- Bottom Status Console Bar -->
+    <footer class="bottom-bar">
+      <div class="bottom-console" id="bottomConsole">
+        <span class="console-prompt">&gt;</span>
+        <span id="statusMsg">Pronto</span>
+        <span class="bottom-time" id="statusTime"></span>
+      </div>
+      <div class="bottom-actions">
+        <button class="btn-mini" data-action="testChain" data-args='["super/fallback"]' title="Executa um prompt rápido pelo proxy">Testar Rota</button>
+        <button class="btn-mini" data-action="restartProxy" data-args='[]' title="Reinicia o servidor proxy local">Reiniciar Proxy</button>
+      </div>
+    </footer>
+
+  </div>
+
+  <!-- MODAL: NVIDIA NIM -->
+  <div class="modal-overlay" id="modalNvidia" data-action="handleBackdrop" data-pass-event data-args='["modalNvidia"]'>
+    <div class="modal-box">
+      <div class="modal-header">
+        <div class="modal-title-group">
+          <div class="geo-indicator">
+            <div class="geo-shape diamond nvidia"></div>
+          </div>
+          <span class="modal-title">Configurar NVIDIA NIM</span>
+        </div>
+        <button class="modal-close" data-action="closeModal" data-args='["modalNvidia"]'><svg class="x-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+      </div>
+      <div class="modal-body">
+        <p class="modal-desc">Chave de API (build.nvidia.com) para autorizar as chamadas gratuitas:</p>
+        <input type="password" id="inputNvidia" class="input-field" placeholder="nvapi-..." />
+        
+        <div class="models-section">
+          <span class="models-section-label">Modelos Free &amp; Teste Individual:</span>
+          <div class="models-list" id="modelsNvidia"></div>
+        </div>
+        <div class="manual-add">
+          <span class="models-section-label">Adicionar modelo manualmente</span>
+          <div class="manual-row">
+            <input type="text" id="manualIdNvidia" class="input-field" placeholder="meta/llama-3.1-405b-instruct" data-enter-action="addManualModel" data-args='["nvidia"]' />
+            <button class="btn-ctrl btn-ctrl-primary" data-action="addManualModel" data-args='["nvidia"]'>Adicionar</button>
+          </div>
+          <p class="manual-hint">Use o ID exato do provedor. O modelo entra selecionado, com janela padrão de 128k.</p>
+        </div>
+
+        <div class="modal-actions">
+          <button class="btn-ctrl btn-ctrl-primary" data-action="saveProvider" data-args='["nvidia"]'>Salvar Chave</button>
+          <button class="btn-ctrl" data-action="testProviderBatch" data-args='["nvidia"]'>Testar Todos</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: OpenRouter Free -->
+  <div class="modal-overlay" id="modalOpenRouter" data-action="handleBackdrop" data-pass-event data-args='["modalOpenRouter"]'>
+    <div class="modal-box">
+      <div class="modal-header">
+        <div class="modal-title-group">
+          <div class="geo-indicator">
+            <div class="geo-shape square openrouter"></div>
+          </div>
+          <span class="modal-title">Configurar OpenRouter Free</span>
+        </div>
+        <button class="modal-close" data-action="closeModal" data-args='["modalOpenRouter"]'><svg class="x-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+      </div>
+      <div class="modal-body">
+        <p class="modal-desc">Chave de API openrouter.ai para liberar os modelos gratuitos com fallback:</p>
+        <input type="password" id="inputOpenRouter" class="input-field" placeholder="sk-or-v1-..." />
+        
+        <div class="models-section">
+          <span class="models-section-label">Modelos Free &amp; Teste Individual:</span>
+          <div class="models-list" id="modelsOpenRouter"></div>
+        </div>
+        <div class="manual-add">
+          <span class="models-section-label">Adicionar modelo manualmente</span>
+          <div class="manual-row">
+            <input type="text" id="manualIdOpenRouter" class="input-field" placeholder="openai/gpt-oss-20b:free" data-enter-action="addManualModel" data-args='["openrouter"]' />
+            <button class="btn-ctrl btn-ctrl-primary" data-action="addManualModel" data-args='["openrouter"]'>Adicionar</button>
+          </div>
+          <p class="manual-hint">Use o ID exato do provedor. O modelo entra selecionado, com janela padrão de 128k.</p>
+        </div>
+
+        <div class="modal-actions">
+          <button class="btn-ctrl btn-ctrl-primary" data-action="saveProvider" data-args='["openrouter"]'>Salvar Chave</button>
+          <button class="btn-ctrl" data-action="testProviderBatch" data-args='["openrouter"]'>Testar Todos</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: Nous Portal (Hermes) -->
+  <div class="modal-overlay" id="modalHermes" data-action="handleBackdrop" data-pass-event data-args='["modalHermes"]'>
+    <div class="modal-box">
+      <div class="modal-header">
+        <div class="modal-title-group">
+          <div class="geo-indicator">
+            <div class="geo-shape circle hermes"></div>
+          </div>
+          <span class="modal-title">Configurar Nous Hermes</span>
+        </div>
+        <button class="modal-close" data-action="closeModal" data-args='["modalHermes"]'><svg class="x-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+      </div>
+      <div class="modal-body">
+        <div class="panel-hermes" id="hermesConnectedBox" hidden>
+          <div class="row-between">
+            <div class="row-center-gap-8">
+              <span class="pulse-dot swatch-hermes"></span>
+              <span class="text-hermes">Conectado via Nous Portal</span>
+            </div>
+            <button class="btn-ctrl btn-compact" data-action="startNousDeviceFlow" data-args='[]'>Reconectar</button>
+          </div>
+          <p class="text-caption-mt">Autenticado com renovação automática de token JWT.</p>
+        </div>
+
+        <div class="stack-gap-10-mb" id="hermesAuthBox">
+          <div class="card-center">
+            <p class="text-body-mb">Autentique diretamente no portal oficial da <b>Nous Research</b>:</p>
+            <button class="btn-ctrl btn-ctrl-primary btn-block" id="btnStartNousFlow" data-action="startNousDeviceFlow" data-args='[]'>
+              Conectar com Nous Portal (navegador)
+            </button>
+          </div>
+
+          <div class="panel-device" id="nousDeviceCard" hidden>
+            <p class="text-caption-mb">Código de autorização gerado pela Nous:</p>
+            <div class="row-between-card">
+              <span class="code-hermes" id="nousUserCode">----</span>
+              <button class="btn-ctrl btn-compact" data-action="copyNousCode" data-args='[]'>Copiar</button>
+            </div>
+            <div class="row-gap-8-mb">
+              <button class="btn-ctrl btn-ctrl-primary btn-grow" data-action="openNousVerificationUrl" data-args='[]'>Abrir Página de Aprovação</button>
+              <button class="btn-ctrl" data-action="cancelNousLogin" data-args='[]'>Cancelar</button>
+            </div>
+            <p class="status-hermes" id="nousPollStatus">
+              ⏳ Aguardando aprovação no navegador...
+            </p>
+          </div>
+        </div>
+
+        <div class="models-section">
+          <span class="models-section-label">Modelos Free &amp; Teste Individual:</span>
+          <div class="models-list" id="modelsHermes"></div>
+        </div>
+
+        <div class="modal-actions">
+          <button class="btn-ctrl" data-action="testProviderBatch" data-args='["hermes"]'>Testar Todos</button>
+          <button class="btn-ctrl ml-auto" data-action="toggleManualToken" data-args='[]'>Colar Token Manual</button>
+        </div>
+
+        <div class="mt-10" id="manualTokenBox" hidden>
+          <p class="modal-desc mb-4">Ou insira o token JWT / API Key manualmente:</p>
+          <div class="row-gap-6">
+            <input type="password" id="inputHermesManual" class="input-field" placeholder="Cole o token da Nous..." />
+            <button class="btn-ctrl btn-ctrl-primary" data-action="saveManualHermesToken" data-args='[]'>Salvar</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: OpenCode Free (Zen) -->
+  <div class="modal-overlay" id="modalOpenCode" data-action="handleBackdrop" data-pass-event data-args='["modalOpenCode"]'>
+    <div class="modal-box">
+      <div class="modal-header">
+        <div class="modal-title-group">
+          <div class="geo-indicator">
+            <div class="geo-shape diamond opencode"></div>
+          </div>
+          <span class="modal-title">Configurar OpenCode Zen Free</span>
+        </div>
+        <button class="modal-close" data-action="closeModal" data-args='["modalOpenCode"]'><svg class="x-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+      </div>
+      <div class="modal-body">
+        <div class="panel-opencode" id="opencodeConnectedBox" hidden>
+          <div class="row-between">
+            <div class="row-center-gap-8">
+              <span class="pulse-dot swatch-opencode"></span>
+              <span class="text-opencode" id="opencodeConnectedLabel">Conectado via OpenCode Web OAuth</span>
+            </div>
+            <button class="btn-ctrl btn-compact" data-action="startOpenCodeDeviceFlow" data-args='[]'>Reconectar</button>
+          </div>
+          <p class="text-caption-mt" id="opencodeConnectedSub">Autenticado com renovação automática de token.</p>
+        </div>
+
+        <div class="stack-gap-10-mb" id="opencodeAuthBox">
+          <div class="card-center">
+            <p class="text-body-mb">Autentique no console oficial da <b>OpenCode</b> via Web OAuth:</p>
+            <div class="row-gap-6">
+              <button class="btn-ctrl btn-ctrl-primary btn-grow-2" id="btnStartOpenCodeFlow" data-action="startOpenCodeDeviceFlow" data-args='[]'>
+                Conectar via Web OAuth
+              </button>
+              <button class="btn-ctrl btn-grow-pad" title="Detectar credencial local do banco SQLite ~/.local/share/opencode" data-action="detectOpenCodeCredentials" data-args='[]'>
+                App local
+              </button>
+            </div>
+          </div>
+
+          <div class="panel-device" id="opencodeDeviceCard" hidden>
+            <p class="text-caption-mb">Código de autorização gerado pelo OpenCode Console:</p>
+            <div class="row-between-card">
+              <span class="code-opencode" id="opencodeUserCode">----</span>
+              <button class="btn-ctrl btn-compact" data-action="copyOpenCodeCode" data-args='[]'>Copiar</button>
+            </div>
+            <div class="row-gap-8-mb">
+              <button class="btn-ctrl btn-ctrl-primary btn-grow" data-action="openOpenCodeVerificationUrl" data-args='[]'>Abrir Página de Aprovação</button>
+              <button class="btn-ctrl" data-action="cancelOpenCodeLogin" data-args='[]'>Cancelar</button>
+            </div>
+            <p class="status-opencode" id="opencodePollStatus">
+              ⏳ Aguardando aprovação no navegador...
+            </p>
+          </div>
+        </div>
+
+        <div class="models-section">
+          <div class="row-between-mb">
+            <span class="models-section-label">Modelos Free &amp; Teste Individual:</span>
+            <button class="btn-ctrl btn-tiny" data-action="syncOpenCodeLiveModels" data-args='[]'>Puxar da API Zen</button>
+          </div>
+          <div class="models-list" id="modelsOpenCode"></div>
+        </div>
+
+        <div class="modal-actions">
+          <button class="btn-ctrl btn-ctrl-primary" data-action="saveProvider" data-args='["opencode"]'>Salvar Chave / Token</button>
+          <button class="btn-ctrl" data-action="testProviderBatch" data-args='["opencode"]'>Testar Todos</button>
+        </div>
+
+        <div class="mt-6">
+          <p class="modal-desc mb-4">Ou insira o token / chave manualmente:</p>
+          <input type="password" id="inputOpenCode" class="input-field" placeholder="Cole o token ou API Key..." />
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: Super Free Fallback -->
+  <div class="modal-overlay" id="modalSuper" data-action="handleBackdrop" data-pass-event data-args='["modalSuper"]'>
+    <div class="modal-box">
+      <div class="modal-header">
+        <div class="modal-title-group">
+          <div class="geo-indicator">
+            <div class="geo-shape square workbench"></div>
+          </div>
+          <span class="modal-title">Super Fallback (prioridade de cascata)</span>
+        </div>
+        <button class="modal-close" data-action="closeModal" data-args='["modalSuper"]'><svg class="x-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+      </div>
+      <div class="modal-body">
+        <p class="modal-desc">Ordem de prioridade da cascata. Arraste pela alça ou use as setas para definir qual modelo responde primeiro:</p>
+        <div class="super-quadrant" id="superOrderQuadrant">
+          <div class="stack-gap-4" id="superOrderList"></div>
+        </div>
+        <div class="modal-actions stack">
+          <button class="btn-ctrl btn-ctrl-primary" id="btnApplyAll" data-action="applyAll" data-args='[]'>Ativar Workbench no Codex</button>
+          <div class="row-gap-6">
+            <button class="btn-ctrl" data-action="testChain" data-args='["super/fallback"]'>Testar Rota</button>
+            <button class="btn-ctrl" data-action="restartProxy" data-args='[]'>Recarregar Proxy</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: Multi-Agents Engine (MCP) -->
+  <div class="modal-overlay" id="modalMultiAgents" data-action="handleBackdrop" data-pass-event data-args='["modalMultiAgents"]'>
+    <div class="modal-box">
+      <div class="modal-header">
+        <div class="modal-title-group">
+          <div class="geo-indicator">
+            <div class="geo-shape circle mcp"></div>
+          </div>
+          <span class="modal-title">Motor multiagente (MCP)</span>
+        </div>
+        <button class="modal-close" data-action="closeModal" data-args='["modalMultiAgents"]'><svg class="x-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+      </div>
+      <div class="modal-body">
+        <p class="modal-desc">
+          Permite que qualquer modelo (mesmo escolhendo um modelo individual como Nemotron, LongCat, MiMo ou o Super Fallback) convoque subagentes autônomos em paralelo via MCP para dividir e resolver tarefas complexas.
+        </p>
+
+        <div class="card-soft-stack">
+          <div class="row-between">
+            <div>
+              <span class="label-block">MCP Multi-Agentes Ativo</span>
+              <span class="text-caption-sm">Injetado automaticamente no DeepSeek Harness e Codex</span>
+            </div>
+            <label class="switch-wrap" title="Ligar/Desligar MCP Multi-Agentes">
+              <input type="checkbox" id="switchMultiAgentsModal" data-change-action="toggleMultiAgentsSwitch" data-args='[]' />
+              <span class="switch-slider"></span>
+            </label>
+          </div>
+        </div>
+
+        <div class="card-soft">
+          <span class="text-ok-block">
+            Especialistas &amp; Balanceamento de Carga:
+          </span>
+          <ul class="text-indent">
+            <li><strong>quick:</strong> Respostas rápidas e concisas com código e evidências diretas.</li>
+            <li><strong>deep:</strong> Trabalho autônomo, identificação de invariantes e validação profunda.</li>
+            <li><strong>review:</strong> Revisão adversarial de código com achados concretos e correções.</li>
+            <li><strong>coder / reasoner:</strong> Equilíbrio automático e failover entre NVIDIA, OpenRouter, Nous e OpenCode.</li>
+          </ul>
+        </div>
+
+        <div class="modal-actions mt-6">
+          <button class="btn-ctrl btn-ctrl-primary" data-action="syncWithDSH" data-args='[]'>Sincronizar Harness &amp; Codex</button>
+          <button class="btn-ctrl" data-action="closeModal" data-args='["modalMultiAgents"]'>Fechar</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

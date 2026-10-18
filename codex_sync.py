@@ -1,0 +1,511 @@
+"""Atomic and reversible Codex integration. Never kills Codex."""
+import copy
+import json
+import os
+import re
+import subprocess
+import shutil
+import sys
+import tempfile
+import threading
+import time
+import tomllib
+import urllib.request
+from pathlib import Path
+from config_manager import (
+    APP_DIR,
+    CODEX_CONFIG,
+    load_app_config,
+    build_super_fallback_chain,
+    get_provider_targets,
+    get_exposed_api_models,
+    get_public_model_id,
+    format_ctx_label
+)
+from proxy_server import PROXY_VERSION
+
+_lock = threading.RLock()
+KEYS = ('model', 'model_provider', 'model_catalog_json', 'openai_base_url', 'web_search')
+BEGIN = '# BEGIN Free Codex Fallback'
+END = '# END Free Codex Fallback'
+
+def atomic_write(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix='fcf.', suffix='.tmp')
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as f:
+            f.write(text)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+def safe_write_json(path, data):
+    atomic_write(path, json.dumps(data, indent=2, ensure_ascii=False) + '\n')
+
+def _resolve_mcp_command() -> tuple[Path, str]:
+    """Resolve executável e argumento do MCP (funciona com Python instalado ou 100% standalone via .exe --mcp)."""
+    APP_DIR.mkdir(parents=True, exist_ok=True)
+    persisted_mcp = APP_DIR / "mcp_multiagent.py"
+    
+    # Extrai o script mcp_multiagent.py para ~/.free-codex-fallback se existir no bundle
+    base_dir = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
+    bundled_mcp = base_dir / "mcp_multiagent.py"
+    try:
+        if bundled_mcp.exists():
+            shutil.copyfile(bundled_mcp, persisted_mcp)
+    except Exception:
+        pass
+
+    py_cand = shutil.which("python")
+    if py_cand and "WindowsApps" not in py_cand and persisted_mcp.exists():
+        return Path(py_cand).resolve(), str(persisted_mcp)
+
+    local_py = Path.home() / "AppData" / "Local" / "Programs" / "Python"
+    if local_py.exists() and persisted_mcp.exists():
+        for py_dir in local_py.glob("Python*"):
+            cand = py_dir / "python.exe"
+            if cand.exists():
+                return cand.resolve(), str(persisted_mcp)
+
+    python_exe = Path(sys.executable).resolve()
+    if getattr(sys, "frozen", False):
+        return python_exe, "--mcp"
+    if python_exe.name.lower() == "pythonw.exe":
+        py_console = python_exe.with_name("python.exe")
+        if py_console.exists():
+            python_exe = py_console
+    return python_exe, str(persisted_mcp if persisted_mcp.exists() else Path(__file__).resolve().parent / "mcp_multiagent.py")
+
+def proxy_health():
+    try:
+        with urllib.request.urlopen('http://127.0.0.1:10100/healthz', timeout=1) as response:
+            data = json.load(response)
+        return data.get('proxy') == 'free-codex-fallback-native' and data.get('version') == PROXY_VERSION
+    except Exception:
+        return False
+
+def _is_fcf_process(pid):
+    """True only if the process on the port is our proxy (never kill unrelated listeners)."""
+    try:
+        cmd = subprocess.check_output(
+            ['powershell', '-NoProfile', '-Command', f'(Get-CimInstance Win32_Process -Filter "ProcessId={pid}").CommandLine'],
+            text=True, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0), timeout=5
+        ).strip().lower()
+    except Exception:
+        return False
+    return any(marker in cmd for marker in ('proxy_server.py', 'workbench', 'free-codex-fallback', 'free_codex_fallback'))
+
+def stop_old_proxy():
+    try:
+        out = subprocess.check_output(['netstat', '-ano'], text=True, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        for line in out.splitlines():
+            if ':10100 ' in line and 'LISTENING' in line:
+                pid = int(line.split()[-1])
+                if pid and pid != os.getpid() and _is_fcf_process(pid):
+                    subprocess.run(['taskkill', '/F', '/PID', str(pid)], capture_output=True, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+    except Exception:
+        pass
+
+def restart_proxy_service():
+    if proxy_health():
+        return True, 'Proxy FCF ativo na porta 10100.'
+    stop_old_proxy()
+    time.sleep(0.3)
+    if getattr(sys, 'frozen', False):
+        command = [sys.executable, '--proxy']
+    else:
+        executable = Path(sys.executable).with_name('pythonw.exe')
+        command = [str(executable if executable.exists() else Path(sys.executable)), str(Path(__file__).with_name('proxy_server.py'))]
+    logs = Path.home() / '.free-codex-fallback'
+    logs.mkdir(parents=True, exist_ok=True)
+    with (logs / 'proxy.log').open('ab') as log:
+        child_env = dict(os.environ)
+        if getattr(sys, 'frozen', False):
+            # An independent onefile process must own its extraction directory.
+            child_env['PYINSTALLER_RESET_ENVIRONMENT'] = '1'
+        flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0) | getattr(subprocess, 'DETACHED_PROCESS', 0)
+        child = subprocess.Popen(command, cwd=logs, env=child_env, stdout=log, stderr=log, creationflags=flags)
+    for _ in range(60):
+        if proxy_health():
+            return True, 'Proxy FCF iniciado na porta 10100.'
+        if child.poll() is not None:
+            break
+        time.sleep(0.2)
+    return False, 'Proxy indisponivel: porta 10100 ocupada, versao antiga ou falha de inicializacao. Consulte proxy.log.'
+
+def build_codex_catalog():
+    codex_dir = CODEX_CONFIG.parent
+    bundled = Path(getattr(sys, '_MEIPASS', Path(__file__).parent)) / 'model_template.json'
+    original_models = []
+    template = None
+
+    for source in [codex_dir / 'models_cache.json', bundled]:
+        try:
+            data = json.loads(source.read_text(encoding='utf-8'))
+            cached_models = data.get('models', [])
+            for m in cached_models:
+                slug = m.get('slug', '')
+                if not slug.startswith(('fcf-', 'super/', 'nvidia/', 'hermes/', 'openrouter/', 'opencode/')):
+                    # This HTTP proxy has no WebSocket transport.
+                    original_models.append({**m, 'supports_websockets': False})
+                    if template is None:
+                        template = m
+            if template:
+                break
+        except (OSError, ValueError):
+            continue
+
+    if not template and original_models:
+        template = original_models[0]
+    if not template:
+        raise ValueError('Catalogo base ausente; abra o Codex oficial antes de sincronizar.')
+
+    cfg = load_app_config()
+    enabled = [p for p, d in cfg.get('providers', {}).items() if d.get('enabled') and d.get('apiKey') and get_provider_targets(p, d.get('selectedModels'))]
+    aliases = [('super/fallback', 'Super Fallback • Multi-Provider')] if build_super_fallback_chain(enabled, cfg) else []
+    names = {
+        'nvidia': 'NVIDIA NIM • Fallback',
+        'openrouter': 'OpenRouter Free • Fallback',
+        'hermes': 'Nous Hermes • Fallback',
+        'opencode': 'OpenCode Zen • Fallback'
+    }
+    aliases += [(p + '/fallback', names[p]) for p in enabled]
+
+    fcf_models = []
+    seen_slugs = set()
+
+    def _make_codex_entry(slug: str, display: str, desc: str, context: int):
+        item = copy.deepcopy(template)
+        item.update(
+            slug=slug,
+            display_name=display,
+            description=desc,
+            priority=0,
+            visibility='list',
+            supported_in_api=True,
+            context_window=context,
+            max_context_window=context,
+            input_modalities=['text'],
+            supports_image_detail_original=False,
+            supports_search_tool=False,
+            supports_experimental_context=False,
+            use_responses_lite=False,
+            supported_reasoning_levels=[],
+            default_reasoning_level=None,
+            tool_mode=None,
+            node_repl_disabled=True,
+            apply_patch_tool_type='freeform',
+            supports_websockets=False
+        )
+        return item
+
+    # 1. Fallbacks ativos (sem duplicatas fcf-*)
+    for slug, display in aliases:
+        provider = slug.split('/')[0]
+        targets = build_super_fallback_chain(enabled, cfg) if provider == 'super' else get_provider_targets(provider, cfg['providers'][provider].get('selectedModels'))
+        context = max([int(t.get('ctx', 32768)) for t in targets]) if targets else 131072
+        seen_slugs.add(slug)
+        fcf_models.append(_make_codex_entry(slug, f"{display} ({format_ctx_label(context)})" if 'ctx' in (targets[0] if targets else {}) else display, 'FCF — Fallback gratuito inteligente', context))
+
+    # 2. Modelos Puros (individuais) com prefixo '<provedor>/<modelo>' e janela de contexto real
+    for p in enabled:
+        targets = get_provider_targets(p, cfg['providers'][p].get('selectedModels'))
+        for t in targets:
+            if 'prov_key' not in t and 'public_id' not in t:
+                continue
+            pub_id = t.get('public_id') or get_public_model_id(p, t['model'])
+            if pub_id in seen_slugs:
+                continue
+            seen_slugs.add(pub_id)
+            ctx = int(t.get('ctx', 131072))
+            fcf_models.append(_make_codex_entry(
+                pub_id,
+                f"{pub_id} ({format_ctx_label(ctx)})",
+                f"FCF — Modelo Puro ({t.get('name', pub_id)})",
+                ctx
+            ))
+
+    # Retorna os modelos FCF na frente + TODOS os modelos originais da OpenAI preservados
+    return {'models': fcf_models + original_models}
+
+def set_root(content, updates):
+    match = re.search(r'^\s*\[', content, re.M)
+    root, tables = (content[:match.start()], content[match.start():]) if match else (content, '')
+    for key, value in updates.items():
+        root = re.sub(r'^\s*' + re.escape(key) + r'\s*=.*(?:\n|$)', '', root, flags=re.M)
+        if value is not None:
+            root = f'{key} = {json.dumps(value, ensure_ascii=False)}\n' + root
+    return root.rstrip() + '\n\n' + tables
+
+def remove_block(content):
+    return re.sub(re.escape(BEGIN) + r'\n.*?' + re.escape(END) + r'\n?', '', content, flags=re.S)
+
+def sync_native_codex():
+    with _lock:
+        try:
+            catalog = build_codex_catalog()
+            fcf_list = [m for m in catalog['models'] if m.get('slug', '').startswith(('fcf-', 'super/', 'nvidia/', 'hermes/', 'openrouter/', 'opencode/'))]
+            if not fcf_list:
+                return restore_native_codex()
+
+            ok, msg = restart_proxy_service()
+            if not ok:
+                return False, msg
+
+            content = CODEX_CONFIG.read_text(encoding='utf-8') if CODEX_CONFIG.exists() else ''
+            parsed = tomllib.loads(content)
+            backup = CODEX_CONFIG.parent / 'fcf-config-backup.json'
+
+            # Mantém model_provider intacto (OpenAI nativo) para NUNCA perder o perfil do usuário!
+            values = {
+                'openai_base_url': 'http://127.0.0.1:10100/v1',
+                'model_catalog_json': str(CODEX_CONFIG.parent / 'fcf-catalog.json')
+            }
+            if parsed.get('model_provider', 'openai') != 'openai':
+                return False, 'Provedor personalizado ativo; restaure o Codex original antes de integrar.'
+            if parsed.get('openai_base_url') not in (None, values['openai_base_url']):
+                return False, 'Destino OpenAI personalizado ativo; configuracao preservada.'
+            cleaned_content = remove_block(content)
+            
+            cfg = load_app_config()
+            multi_enabled = cfg.get("multiAgentsEnabled", True)
+            python_exe, mcp_script = _resolve_mcp_command()
+
+            if multi_enabled:
+                py_cmd = json.dumps(str(python_exe))
+                py_arg = json.dumps(str(mcp_script))
+                mcp_block = f"\n\n{BEGIN}\n[mcp_servers.fcf_multiagent]\ncommand = {py_cmd}\nargs = [{py_arg}]\ntype = \"stdio\"\n{END}\n"
+                cleaned_content = cleaned_content.rstrip() + mcp_block
+
+            updated = set_root(cleaned_content, values)
+            tomllib.loads(updated)
+
+            if not backup.exists():
+                saved = {'original': {k: parsed.get(k) for k in KEYS}, 'applied': values}
+                atomic_write(CODEX_CONFIG.parent / 'fcf-config-before.toml', content)
+            else:
+                saved = json.loads(backup.read_text(encoding='utf-8'))
+                saved['applied'] = values
+
+            safe_write_json(backup, saved)
+            safe_write_json(CODEX_CONFIG.parent / 'fcf-catalog.json', catalog)
+            atomic_write(CODEX_CONFIG, updated)
+            return True, 'Catalogo OpenAI + FCF sincronizado. Modelo padrao e login preservados. Abra uma nova conversa para selecionar o fallback.'
+        except Exception as exc:
+            return False, f'Falha na sincronizacao: {exc}'
+
+def restore_native_codex():
+    with _lock:
+        try:
+            if not CODEX_CONFIG.exists():
+                return True, 'Codex sem configuracao FCF.'
+            content = CODEX_CONFIG.read_text(encoding='utf-8')
+            current = tomllib.loads(content)
+            backup = CODEX_CONFIG.parent / 'fcf-config-backup.json'
+            if backup.exists():
+                saved = json.loads(backup.read_text(encoding='utf-8'))
+                updates = {k: saved['original'].get(k) for k in saved['applied'] if k in KEYS and current.get(k) == saved['applied'][k]}
+            else:
+                updates = {}
+                if current.get('model', '').startswith(('fcf-', 'super/', 'nvidia/', 'openrouter/', 'hermes/', 'opencode/')):
+                    updates['model'] = None
+                if current.get('model_provider') == 'free_codex_fallback':
+                    updates['model_provider'] = None
+                if current.get('openai_base_url', '').startswith('http://127.0.0.1:10100'):
+                    updates['openai_base_url'] = None
+                if str(current.get('model_catalog_json', '')).endswith('fcf-catalog.json'):
+                    updates['model_catalog_json'] = None
+            updated = set_root(remove_block(content), updates)
+            tomllib.loads(updated)
+            atomic_write(CODEX_CONFIG, updated)
+            if backup.exists():
+                backup.replace(backup.with_name('fcf-config-restored.json'))
+            return True, 'Configuracao anterior restaurada; alteracoes externas preservadas. Abra uma nova conversa.'
+        except Exception as exc:
+            return False, f'Falha na restauracao: {exc}'
+
+def sync_deepseek_harness():
+    """
+    Sincroniza automaticamente os fallbacks (sem duplicatas fcf-*), todos os modelos puros
+    prefixados por provedor com janelas de contexto reais, o proxy local 10100 e o MCP Multi-Agente
+    diretamente no DeepSeek Harness (~/.dsh/cordis.patch.yml e ~/.dsh/profiles/desktop/cordis.patch.yml).
+    """
+    # 1. Certifica que o proxy local está em execução
+    ok, msg = restart_proxy_service()
+    if not ok:
+        return False, f"Falha ao iniciar o proxy: {msg}"
+
+    dsh_dir = Path.home() / ".dsh"
+    # Auto-cria a pasta .dsh e perfis caso seja primeira execução ou nova máquina
+    dsh_dir.mkdir(parents=True, exist_ok=True)
+
+    python_exe, mcp_script = _resolve_mcp_command()
+    cfg = load_app_config()
+    multi_enabled = cfg.get("multiAgentsEnabled", True)
+
+    # 2. Configura ou remove o MCP Multi-Agente em ~/.dsh/cordis.patch.yml
+    errors = []
+    global_patch = dsh_dir / "cordis.patch.yml"
+    try:
+        content = global_patch.read_text(encoding="utf-8") if global_patch.exists() else ""
+        if "fcf-multiagent" in content:
+            content = re.sub(r'(?ms)^\s*-\s*id:\s*fcf-multiagent\b.*?(?=(?:^\s*-\s*id:|\Z))', '', content)
+        if multi_enabled:
+            py_cmd = str(python_exe).replace("\\", "/")
+            py_arg = str(mcp_script).replace("\\", "/")
+            mcp_entry = (
+                "    - id: fcf-multiagent\n"
+                "      name: \"@deepseek-ai/dsh-mcp-client\"\n"
+                "      config:\n"
+                "        serverName: fcf_multiagent\n"
+                "        transport: stdio\n"
+                f"        command: \"{py_cmd}\"\n"
+                "        args:\n"
+                f"          - \"{py_arg}\"\n"
+            )
+            if "- insert:" in content:
+                content = re.sub(r'^-\s*insert:\s*\r?\n', f"- insert:\n{mcp_entry}", content, count=1, flags=re.M)
+            else:
+                content = f"- insert:\n{mcp_entry}\n" + content.lstrip()
+        global_patch.write_text(content, encoding="utf-8")
+    except Exception as exc:
+        errors.append(f"MCP global: {exc}")
+
+    # 3. Sincroniza os modelos (Fallbacks + Modelos Puros com Context Window) nos perfis do DSH
+    exposed = get_exposed_api_models(cfg)
+    model_lines = []
+    for m in exposed:
+        m_id = m["id"]
+        m_name = m["name"]
+        ctx = int(m.get("context_window", 131072))
+        max_tok = int(m.get("max_tokens", 32768))
+        model_lines.append(f"          - id: {m_id}")
+        model_lines.append(f"            name: {json.dumps(m_name, ensure_ascii=False)}")
+        model_lines.append(f"            contextWindow: {ctx}")
+        model_lines.append(f"            maxTokens: {max_tok}")
+    models_yaml_block = "        models:\n" + "\n".join(model_lines) + "\n"
+
+    profile_dirs = [dsh_dir / "profiles" / "desktop", dsh_dir / "profiles" / "default"]
+    for p_dir in profile_dirs:
+        try:
+            p_dir.mkdir(parents=True, exist_ok=True)
+            patch_file = p_dir / "cordis.patch.yml"
+            d_content = patch_file.read_text(encoding="utf-8") if patch_file.exists() else ""
+
+            # 3.1 Redireciona baseURL de llm-deepseek para o proxy local
+            if "id: llm-deepseek" in d_content:
+                d_content = re.sub(r'(id:\s*llm-deepseek[\s\S]*?baseURL:\s*)[^\r\n]+', r'\1http://127.0.0.1:10100/v1', d_content)
+            else:
+                llm_ds_block = (
+                    "- id: llm-deepseek\n"
+                    "  name: \"@deepseek-ai/dsh-llm-deepseek-api-key\"\n"
+                    "  config:\n"
+                    "    baseURL: http://127.0.0.1:10100/v1\n"
+                    "    models:\n"
+                    "      - id: super/fallback\n"
+                    "        name: fallback\n"
+                    "        contextWindow: 1048576\n"
+                )
+                d_content = (llm_ds_block + "\n" + d_content.lstrip()) if d_content.strip() else llm_ds_block
+
+            # 3.2 Configura provedor local em llm-pi-ai
+            pattern = re.compile(
+                r'(      local:\s*\r?\n(?:        (?!models:).*\r?\n)*)        models:\s*\r?\n(?:          - .*\r?\n(?:            .*\r?\n)*)*',
+                re.M
+            )
+            if pattern.search(d_content):
+                d_content = pattern.sub(lambda match: match.group(1) + models_yaml_block, d_content, count=1)
+                d_content = re.sub(r'(local:[\s\S]*?baseURL:\s*)[^\r\n]+', r'\1http://127.0.0.1:10100/v1', d_content)
+            elif "id: llm-pi-ai" in d_content:
+                pi_local_block = (
+                    "    providers:\n"
+                    "      local:\n"
+                    "        apiKey: \"free-fallback-local\"\n"
+                    "        apiKeyEnv: LOCAL_API_KEY\n"
+                    "        api: openai-completions\n"
+                    "        baseURL: http://127.0.0.1:10100/v1\n"
+                    f"{models_yaml_block}"
+                )
+                d_content = re.sub(r'(id:\s*llm-pi-ai[\s\S]*?config:\s*\r?\n)', r'\1' + pi_local_block, d_content)
+            else:
+                pi_ai_block = (
+                    "- id: llm-pi-ai\n"
+                    "  name: \"@deepseek-ai/dsh-llm-pi-ai\"\n"
+                    "  config:\n"
+                    "    providers:\n"
+                    "      local:\n"
+                    "        apiKey: \"free-fallback-local\"\n"
+                    "        apiKeyEnv: LOCAL_API_KEY\n"
+                    "        api: openai-completions\n"
+                    "        baseURL: http://127.0.0.1:10100/v1\n"
+                    f"{models_yaml_block}"
+                )
+                d_content = (d_content.rstrip() + "\n" + pi_ai_block) if d_content.strip() else pi_ai_block
+
+            # 3.3 Define super/fallback como modelo padrão selecionado
+            if "id: agent-default-model" in d_content:
+                d_content = re.sub(
+                    r'(id:\s*agent-default-model[\s\S]*?config:\s*\r?\n)(?:[ ]+provider:\s*[^\r\n]+\r?\n)?(?:[ ]+model:\s*[^\r\n]+\r?\n)?',
+                    r'\1    provider: local\n    model: super/fallback\n',
+                    d_content
+                )
+            else:
+                default_model_block = (
+                    "- id: agent-default-model\n"
+                    "  name: \"@deepseek-ai/dsh-agent-default-model\"\n"
+                    "  config:\n"
+                    "    provider: local\n"
+                    "    model: super/fallback\n"
+                )
+                d_content = d_content.rstrip() + "\n" + default_model_block
+
+            # 3.4 Libera tela de configuração e developerTools
+            if "id: ui-settings-account" not in d_content:
+                account_block = (
+                    "- id: ui-settings-account\n"
+                    "  name: \"@deepseek-ai/dsh-client-ui-settings-account\"\n"
+                    "  config:\n"
+                    "    version: 1\n"
+                    "    step: done\n"
+                    "    usage: detailed\n"
+                    "    developerTools: true\n"
+                    "    purpose: null\n"
+                    "    process: standard\n"
+                    "    completion: api-key\n"
+                )
+                d_content = d_content.rstrip() + "\n" + account_block
+
+            # 3.5 Normaliza modelos legados fcf-*
+            legacy_map = {
+                "fcf-super-fallback": "super/fallback",
+                "fcf-nvidia-nim": "nvidia/fallback",
+                "fcf-openrouter-free": "openrouter/fallback",
+                "fcf-hermes-nous": "hermes/fallback",
+                "fcf-opencode-zen": "opencode/fallback"
+            }
+            for old_id, new_id in legacy_map.items():
+                d_content = re.sub(rf'(\bmodel:\s*){re.escape(old_id)}\b', rf'\1{new_id}', d_content)
+
+            patch_file.write_text(d_content, encoding="utf-8")
+        except Exception as exc:
+            errors.append(f"perfil {p_dir.name}: {exc}")
+
+    if errors:
+        return False, "DeepSeek Harness sincronizado com falhas: " + "; ".join(errors)
+    status_agent = "Multi-Agentes ATIVO" if multi_enabled else "Multi-Agentes Inativo"
+    return True, f"DeepSeek Harness sincronizado com sucesso ({len(exposed)} modelos + {status_agent})!"
+
+
+def sync_and_restart_codex():
+    ok_codex, msg_codex = sync_native_codex()
+    ok_dsh, msg_dsh = sync_deepseek_harness()
+    if ok_codex and ok_dsh:
+        return True, "Codex e DeepSeek Harness sincronizados com sucesso (Fallbacks + Modelos Puros + Multi-Agentes)!"
+    elif ok_codex:
+        return True, msg_codex
+    else:
+        return False, msg_codex
+
+
+

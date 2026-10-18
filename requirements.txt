@@ -1,0 +1,5 @@
+pywebview
+pywin32
+wsproto
+zstandard
+pyinstaller

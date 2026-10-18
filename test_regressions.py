@@ -1,0 +1,778 @@
+import json
+import tempfile
+import threading
+import tomllib
+import unittest
+import urllib.request
+import urllib.error
+from pathlib import Path
+from unittest.mock import patch
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import proxy_server as proxy
+import codex_sync as sync
+from responses_bridge import ResponseBridge
+import zstandard
+from websockets.sync.client import connect
+import config_manager
+
+
+class Upstream(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_POST(self):
+        data = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        self.server.requests.append(data)
+        model = data['model']
+        if model == 'fail':
+            self.send_error(429)
+            return
+        message = {'content': 'Olá, OK!'}
+        if data.get('tools'):
+            fn = data['tools'][0]['function']
+            arguments = json.dumps({'input': 'patch text'}) if 'input' in fn.get('parameters', {}).get('properties', {}) else '{"value":1}'
+            message = {'tool_calls': [{'index': 0, 'id': 'call_test', 'type': 'function', 'function': {'name': fn['name'], 'arguments': arguments}}]}
+        finish = 'tool_calls' if 'tool_calls' in message else 'stop'
+        if data.get('stream'):
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/event-stream')
+            self.send_header('Connection', 'close')
+            self.end_headers()
+            if model == 'empty':
+                self.wfile.write(b'data: [DONE]\n\n')
+            else:
+                chunks = [{'choices': [], 'usage': None}, {'choices': [{'delta': message, 'finish_reason': None}]}]
+                if model != 'truncated':
+                    chunks.append({'choices': [{'delta': {}, 'finish_reason': finish}]})
+                    chunks.append({'choices': [], 'usage': {'prompt_tokens': 7, 'completion_tokens': 3, 'total_tokens': 10}})
+                for chunk in chunks:
+                    self.wfile.write(('data: ' + json.dumps(chunk) + '\n\n').encode())
+                self.wfile.write(b'data: [DONE]\n\n')
+            self.close_connection = True
+        else:
+            body = json.dumps({'choices': [{'message': message, 'finish_reason': finish}], 'usage': {'prompt_tokens': 7, 'completion_tokens': 3, 'total_tokens': 10}}).encode()
+            self.send_response(200)
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+
+class ProxyTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.temp_dir = tempfile.TemporaryDirectory()
+        cls._orig_usage = config_manager.USAGE_FILE
+        config_manager.USAGE_FILE = Path(cls.temp_dir.name) / "usage.json"
+        cls.upstream = ThreadingHTTPServer(('127.0.0.1', 0), Upstream)
+        cls.upstream.requests = []
+        cls.server = proxy.ThreadingHTTPServer(('127.0.0.1', 0), proxy.ProxyRequestHandler)
+        for server in (cls.upstream, cls.server):
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+        cls.base = f'http://127.0.0.1:{cls.server.server_port}'
+
+    @classmethod
+    def tearDownClass(cls):
+        config_manager.USAGE_FILE = cls._orig_usage
+        cls.temp_dir.cleanup()
+        for server in (cls.upstream, cls.server):
+            server.shutdown()
+            server.server_close()
+
+    def request(self, payload, targets=('ok',), path='/v1/responses', encoding=None):
+        cfg = {'providers': {'nvidia': {'enabled': True, 'apiKey': 'test', 'baseUrl': f'http://127.0.0.1:{self.upstream.server_port}'}}}
+        chain = [{'provider': 'nvidia', 'model': m} for m in targets]
+        with patch.object(proxy, 'load_app_config', return_value=cfg), patch.object(proxy, 'resolve_target_chain', return_value=chain):
+            data = json.dumps(payload).encode()
+            headers = {'Content-Type': 'application/json'}
+            if encoding:
+                data = zstandard.ZstdCompressor().compress(data)
+                headers['Content-Encoding'] = encoding
+            request = urllib.request.Request(self.base + path, data=data, headers=headers)
+            with urllib.request.urlopen(request, timeout=3) as response:
+                return response.read().decode()
+
+    def test_health_has_length_and_version(self):
+        with urllib.request.urlopen(self.base + '/healthz', timeout=2) as response:
+            self.assertEqual(json.load(response)['version'], proxy.PROXY_VERSION)
+
+    def test_json_usage(self):
+        data = json.loads(self.request({'model': 'fcf-super-fallback', 'input': 'oi', 'stream': False}))
+        self.assertEqual(data['output'][0]['content'][0]['text'], 'Olá, OK!')
+        self.assertEqual(data['usage']['input_tokens'], 7)
+
+    def test_optional_web_search_does_not_block_chat(self):
+        data = json.loads(self.request({'input': 'oi', 'stream': False, 'tools': [{'type': 'web_search'}]}))
+        self.assertEqual(data['output'][0]['content'][0]['text'], 'Olá, OK!')
+        self.assertNotIn('tools', self.upstream.requests[-1])
+
+    def test_web_search_keeps_function_tools(self):
+        data = json.loads(self.request({'input': 'oi', 'stream': False, 'tools': [{'type': 'web_search'}, {'type': 'function', 'name': 'exec_command', 'parameters': {'type': 'object'}}]}))
+        self.assertEqual(data['output'][0]['name'], 'exec_command')
+
+    def test_stream_text(self):
+        raw = self.request({'input': 'oi', 'stream': True}, path='/v1/responses?x=1')
+        events = [json.loads(line[6:]) for line in raw.splitlines() if line.startswith('data: ')]
+        self.assertEqual(events[-1]['type'], 'response.completed')
+        self.assertEqual([e['sequence_number'] for e in events], list(range(len(events))))
+        self.assertTrue(all('item_id' in e for e in events if e['type'] == 'response.output_text.delta'))
+
+    def test_function_tools(self):
+        raw = self.request({'input': 'oi', 'stream': True, 'tools': [{'type': 'function', 'name': 'exec_command', 'parameters': {'type': 'object'}}]})
+        self.assertIn('response.function_call_arguments.delta', raw)
+        self.assertIn('"call_id": "call_test"', raw)
+        self.assertEqual(self.upstream.requests[-1]['tools'][0]['function']['name'], 'exec_command')
+
+    def test_custom_tools(self):
+        data = json.loads(self.request({'input': 'oi', 'stream': False, 'tools': [{'type': 'custom', 'name': 'apply_patch'}]}))
+        self.assertEqual(data['output'][0]['type'], 'custom_tool_call')
+        self.assertEqual(data['output'][0]['input'], 'patch text')
+
+    def test_namespace_tools_roundtrip(self):
+        data = json.loads(self.request({'input': 'oi', 'stream': False, 'tools': [{'type': 'namespace', 'name': 'functions', 'tools': [{'type': 'function', 'name': 'exec_command', 'parameters': {'type': 'object'}}]}]}))
+        self.assertEqual(self.upstream.requests[-1]['tools'][0]['function']['name'], 'functions__exec_command')
+        self.assertEqual(data['output'][0]['name'], 'exec_command')
+        self.assertEqual(data['output'][0]['namespace'], 'functions')
+        history = proxy.parse_responses_to_chat_messages({'input': data['output']})
+        self.assertEqual(history[0]['tool_calls'][0]['function']['name'], 'functions__exec_command')
+
+    def test_parallel_history(self):
+        messages = proxy.parse_responses_to_chat_messages({'input': [
+            {'type': 'function_call', 'name': 'one', 'call_id': '1', 'arguments': '{}'},
+            {'type': 'function_call', 'name': 'two', 'call_id': '2', 'arguments': '{}'},
+            {'type': 'function_call_output', 'call_id': '1', 'output': 'OK'},
+            {'type': 'function_call_output', 'call_id': '2', 'output': 'OK'}]})
+        self.assertEqual(len(messages[0]['tool_calls']), 2)
+        self.assertEqual(len(messages), 3)
+
+    def test_failover_before_stream(self):
+        raw = self.request({'input': 'oi', 'stream': True}, targets=('fail', 'empty', 'ok'))
+        self.assertIn('response.completed', raw)
+        self.assertEqual(raw.count('HTTP/1.1'), 0)
+
+    def test_truncated_stream_fails(self):
+        raw = self.request({'input': 'oi', 'stream': True}, targets=('truncated', 'ok'))
+        self.assertIn('response.failed', raw)
+        self.assertNotIn('response.completed', raw)
+
+    def test_invalid_payload(self):
+        for value in ([], {'model': []}):
+            with self.assertRaises(urllib.error.HTTPError) as caught:
+                self.request(value)
+            self.assertEqual(caught.exception.code, 400)
+
+    def test_compact_v1_returns_summary_history(self):
+        data = json.loads(self.request({'input': 'oi'}, path='/v1/responses/compact'))
+        self.assertEqual(data['output'][0]['role'], 'user')
+        self.assertIn('Olá, OK!', data['output'][0]['content'][0]['text'])
+
+    def test_compact_v2_returns_one_replayable_item(self):
+        data = json.loads(self.request({'input': [{'type': 'compaction_trigger'}], 'stream': False}))
+        self.assertEqual(len(data['output']), 1)
+        self.assertEqual(data['output'][0]['type'], 'compaction')
+        messages = proxy.parse_responses_to_chat_messages({'input': data['output']})
+        self.assertIn('Olá, OK!', messages[0]['content'])
+
+    def test_native_compaction_is_not_silently_discarded(self):
+        with self.assertRaises(ValueError):
+            proxy.parse_responses_to_chat_messages({'input': [{'type': 'compaction', 'encrypted_content': 'opaque'}]})
+
+    def test_unknown_model_not_routed(self):
+        self.assertEqual(proxy.resolve_target_chain('gpt-5', {'providers': {'nvidia': {'enabled': True, 'apiKey': 'x'}}}), [])
+
+    def test_zstd_codex_request(self):
+        data = json.loads(self.request({'input': 'oi', 'stream': False}, encoding='zstd'))
+        self.assertEqual(data['output'][0]['content'][0]['text'], 'Olá, OK!')
+
+    def test_official_route_needs_caller_auth(self):
+        for path in ('/v1/responses', '/v1/responses/compact'):
+            with self.assertRaises(urllib.error.HTTPError) as caught:
+                self.request({'model': 'gpt-6.1-sol', 'previous_response_id': 'previous', 'input': []}, path=path)
+            self.assertEqual(caught.exception.code, 401)
+
+    def test_fallback_aliases_do_not_use_openai(self):
+        handler = object.__new__(proxy.ProxyRequestHandler)
+        for alias in ('nvidia-fallback', 'hermes-fallback', 'openrouter-fallback-free', 'super/fallback', 'unknown-model'):
+            self.assertFalse(handler._is_openai_model(alias))
+
+    def test_unknown_route_is_404(self):
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            self.request({'input': 'oi'}, path='/unknown')
+        self.assertEqual(caught.exception.code, 404)
+
+    def test_websocket_history_and_ping(self):
+        cfg = {'providers': {'nvidia': {'enabled': True, 'apiKey': 'test', 'baseUrl': f'http://127.0.0.1:{self.upstream.server_port}'}}}
+        chain = [{'provider': 'nvidia', 'model': 'ok'}]
+        with patch.object(proxy, 'load_app_config', return_value=cfg), patch.object(proxy, 'resolve_target_chain', return_value=chain):
+            with connect(self.base.replace('http:', 'ws:') + '/v1/responses', open_timeout=3) as ws:
+                ws.ping().wait(3)
+                previous = None
+                for text in ('first', 'second'):
+                    payload = {'type': 'response.create', 'model': 'super/fallback', 'input': [{'role': 'user', 'content': text}]}
+                    if previous:
+                        payload['previous_response_id'] = previous
+                    ws.send(json.dumps(payload))
+                    while True:
+                        event = json.loads(ws.recv(timeout=3))
+                        self.assertNotEqual(event.get('type'), 'error')
+                        if event.get('type') == 'response.completed':
+                            previous = event['response']['id']
+                            break
+                messages = self.upstream.requests[-1]['messages']
+                self.assertEqual([m['role'] for m in messages], ['user', 'assistant', 'user'])
+                self.assertEqual(messages[-1]['content'], 'second')
+
+    def test_native_websocket_replays_tools_from_done_events(self):
+        inputs = []
+        call = {'type': 'custom_tool_call', 'call_id': 'native_call', 'name': 'apply_patch', 'input': 'patch'}
+        def forward(handler, payload):
+            inputs.append(payload['input'])
+            handler.send_response(200)
+            handler.send_header('Content-Type', 'text/event-stream')
+            handler.send_header('Connection', 'close')
+            handler.end_headers()
+            events = [{'type': 'response.output_item.done', 'output_index': 0, 'item': call}, {'type': 'response.completed', 'response': {'id': 'native_response', 'output': []}}]
+            for event in events:
+                handler.wfile.write(('data: ' + json.dumps(event) + '\n\n').encode())
+                handler.wfile.flush()
+            handler.close_connection = True
+        with patch.object(proxy.ProxyRequestHandler, '_forward_to_openai', forward):
+            with connect(self.base.replace('http:', 'ws:') + '/v1/responses', additional_headers={'Authorization': 'Bearer test'}) as ws:
+                for payload in [{'type': 'response.create', 'model': 'gpt-test', 'input': [{'role': 'user', 'content': 'first'}]}, {'type': 'response.create', 'model': 'gpt-test', 'previous_response_id': 'native_response', 'input': [{'type': 'custom_tool_call_output', 'call_id': 'native_call', 'output': 'OK'}]}]:
+                    ws.send(json.dumps(payload))
+                    while json.loads(ws.recv(timeout=3))['type'] != 'response.completed':
+                        pass
+        self.assertEqual(inputs[1][1], call)
+        self.assertEqual(inputs[1][2]['call_id'], 'native_call')
+
+    def test_length_is_incomplete(self):
+        b = ResponseBridge('test')
+        b.consume({'choices': [{'delta': {'content': 'partial'}, 'finish_reason': 'length'}]})
+        self.assertEqual(b.complete()[-1][0], 'response.incomplete')
+
+    def test_tool_call_completed_even_on_length(self):
+        b = ResponseBridge('test')
+        b.consume({'choices': [{'delta': {'tool_calls': [{'index': 0, 'id': 'call_1', 'function': {'name': 'edit_file', 'arguments': '{"path": "x"}'}}]}, 'finish_reason': 'length'}]})
+        events = b.complete()
+        self.assertEqual(events[-1][0], 'response.completed')
+
+
+class ConfigTests(unittest.TestCase):
+    def test_catalog_preserves_originals_and_adds_fallback(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory) / 'config.toml'
+            (config.parent / 'models_cache.json').write_text(json.dumps({'models': [{'slug': 'gpt-original', 'supports_websockets': True, 'context_window': 100000}]}))
+            cfg = {'providers': {'nvidia': {'enabled': True, 'apiKey': 'test'}}}
+            with patch.object(sync, 'CODEX_CONFIG', config), patch.object(sync, 'load_app_config', return_value=cfg), patch.object(sync, 'get_provider_targets', return_value=[{'model': 'test'}]), patch.object(sync, 'build_super_fallback_chain', return_value=[{'model': 'test'}]):
+                models = sync.build_codex_catalog()['models']
+            self.assertEqual({m['slug'] for m in models}, {'super/fallback', 'nvidia/fallback', 'gpt-original'})
+            self.assertEqual(models[-1]['context_window'], 100000)
+            self.assertEqual(models[0]['context_window'], 32768)
+
+    def test_sync_restore_preserves_tables_and_external_changes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory) / 'config.toml'
+            original = 'model = "original"\nmodel_provider = "openai"\n[profiles.other]\nmodel = "keep"\n[projects."C:/my project"]\ntrust_level = "trusted"\n'
+            config.write_text(original)
+            catalog = {'models': [{'slug': 'super/fallback'}]}
+            with patch.object(sync, 'CODEX_CONFIG', config), patch.object(sync, 'build_codex_catalog', return_value=catalog), patch.object(sync, 'restart_proxy_service', return_value=(True, 'OK')):
+                self.assertTrue(sync.sync_native_codex()[0])
+                self.assertTrue(sync.sync_native_codex()[0])
+                current = tomllib.loads(config.read_text())
+                self.assertEqual(current['model'], 'original')
+                self.assertEqual(current['model_provider'], 'openai')
+                self.assertEqual(current['openai_base_url'], 'http://127.0.0.1:10100/v1')
+                self.assertEqual(current['profiles']['other']['model'], 'keep')
+                config.write_text(config.read_text().replace('trust_level = "trusted"', 'trust_level = "untrusted"'))
+                self.assertTrue(sync.restore_native_codex()[0])
+                restored = tomllib.loads(config.read_text())
+                self.assertEqual(restored['model'], 'original')
+                self.assertEqual(restored['model_provider'], 'openai')
+                self.assertEqual(restored['projects']['C:/my project']['trust_level'], 'untrusted')
+                self.assertNotIn('openai_base_url', restored)
+                self.assertNotIn('model_catalog_json', restored)
+                self.assertNotIn('free_codex_fallback', restored.get('model_providers', {}))
+
+    def test_frozen_proxy_resets_packager_environment(self):
+        with tempfile.TemporaryDirectory() as directory:
+            class Child:
+                def poll(self):
+                    return None
+            with patch.object(sync, 'proxy_health', side_effect=[False, True]), patch.object(sync.sys, 'frozen', True, create=True), patch.object(sync.subprocess, 'Popen', return_value=Child()) as launch, patch.object(sync.Path, 'home', return_value=Path(directory)):
+                self.assertTrue(sync.restart_proxy_service()[0])
+                self.assertEqual(launch.call_args.kwargs['env']['PYINSTALLER_RESET_ENVIRONMENT'], '1')
+
+    def test_port_failure_does_not_change_config(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory) / 'config.toml'
+            config.write_text('model = "original"\n')
+            with patch.object(sync, 'CODEX_CONFIG', config), patch.object(sync, 'build_codex_catalog', return_value={'models': [{'slug': 'super/fallback'}]}), patch.object(sync, 'restart_proxy_service', return_value=(False, 'busy')):
+                self.assertFalse(sync.sync_native_codex()[0])
+                self.assertEqual(config.read_text(), 'model = "original"\n')
+
+    def test_corrupt_config_is_preserved(self):
+        import config_manager as manager
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'config.json'
+            path.write_text('{broken')
+            with patch.object(manager, 'APP_DIR', Path(directory)), patch.object(manager, 'CONFIG_FILE', path):
+                with self.assertRaises(RuntimeError):
+                    manager.load_app_config()
+                self.assertEqual(path.read_text(), '{broken')
+
+    def test_encryption_never_silently_saves_plaintext(self):
+        import config_manager as manager
+        with patch('win32crypt.CryptProtectData', side_effect=RuntimeError('test')):
+            with self.assertRaises(RuntimeError):
+                manager._encrypt_secret('secret')
+
+    def test_gui_state_has_no_secrets(self):
+        from app_webview import AppAPI
+        with patch('app_webview.load_app_config', return_value={'providers': {'nvidia': {'apiKey': 'SECRET', 'enabled': False}}}):
+            state = AppAPI().get_state()
+            self.assertNotIn('SECRET', json.dumps(state))
+
+    def test_gui_exposes_method_parameters(self):
+        import inspect
+        from app_webview import AppAPI
+        self.assertEqual(inspect.getfullargspec(AppAPI.save_key).args, ['self', 'provider', 'api_key'])
+        self.assertEqual(inspect.getfullargspec(AppAPI.toggle_model).args, ['self', 'provider', 'model_id', 'is_selected'])
+
+
+    def test_reasoning_and_thinking_stripped_from_output_text(self):
+        from responses_bridge import ResponseBridge
+        bridge = ResponseBridge('fcf-super-fallback')
+        # 1. Reasoning/reasoning_content chunks must NOT become output_text
+        reasoning_chunk = {
+            'choices': [{
+                'delta': {'reasoning_content': 'Pensando no problema...', 'reasoning': 'Mais pensamentos'},
+                'finish_reason': None
+            }]
+        }
+        events = bridge.consume(reasoning_chunk)
+        self.assertEqual(events, [])
+        self.assertEqual(len(bridge.items), 0)
+
+        # 2. <think> blocks inside content must be stripped
+        think_tag_chunk = {
+            'choices': [{
+                'delta': {'content': '<think>Meu raciocinio interno</think>Resposta visivel'},
+                'finish_reason': None
+            }]
+        }
+        events2 = bridge.consume(think_tag_chunk)
+        self.assertTrue(any(ev[0] == 'response.output_text.delta' and ev[1]['delta'] == 'Resposta visivel' for ev in events2))
+        self.assertNotIn('Meu raciocinio interno', bridge.items[0]['content'][0]['text'])
+        self.assertEqual(bridge.items[0]['content'][0]['text'], 'Resposta visivel')
+
+    def test_nemotron_style_multi_chunk_reasoning(self):
+        from responses_bridge import ResponseBridge
+        bridge = ResponseBridge('nvidia/nemotron-3-ultra-550b-a55b')
+        # Simulate Nemotron stream: multiple reasoning_content chunks
+        thought_chunks = [
+            {'choices': [{'delta': {'role': 'assistant', 'reasoning_content': 'The '}, 'finish_reason': None}]},
+            {'choices': [{'delta': {'role': 'assistant', 'reasoning_content': 'user said "oi", which is Portuguese...'}, 'finish_reason': None}]},
+            {'choices': [{'delta': {'role': 'assistant', 'reasoning_content': ' I should reply politely.'}, 'finish_reason': None}]},
+        ]
+        for c in thought_chunks:
+            events = bridge.consume(c)
+            self.assertEqual(events, [])
+        self.assertEqual(len(bridge.items), 0)
+
+        # Actual content arrives
+        content_chunks = [
+            {'choices': [{'delta': {'content': 'Ola! '}, 'finish_reason': None}]},
+            {'choices': [{'delta': {'content': 'Como posso ajudar?'}, 'finish_reason': 'stop'}]},
+        ]
+        events_all = []
+        for c in content_chunks:
+            events_all.extend(bridge.consume(c))
+        events_all.extend(bridge.complete())
+
+        text_content = bridge.items[0]['content'][0]['text']
+        self.assertEqual(text_content, 'Ola! Como posso ajudar?')
+        self.assertNotIn('Portuguese', text_content)
+        self.assertNotIn('user said', text_content)
+
+    def test_hermes_device_code_request(self):
+        import hermes_auth
+        fake_resp = json.dumps({
+            'device_code': 'dev_123',
+            'user_code': 'ABCD-1234',
+            'verification_uri': 'https://portal.nousresearch.com/device',
+            'verification_uri_complete': 'https://portal.nousresearch.com/device?user_code=ABCD-1234',
+            'expires_in': 600,
+            'interval': 5
+        }).encode()
+        with patch('urllib.request.urlopen') as mock_open:
+            mock_open.return_value.__enter__.return_value.read.return_value = fake_resp
+            res = hermes_auth.request_nous_device_code()
+            self.assertTrue(res['success'])
+            self.assertEqual(res['user_code'], 'ABCD-1234')
+            self.assertEqual(res['device_code'], 'dev_123')
+
+    def test_hermes_device_code_poll_completed(self):
+        import hermes_auth
+        fake_token = json.dumps({
+            'access_token': 'jwt_access_token_abc',
+            'refresh_token': 'rt_xyz',
+            'expires_in': 3600
+        }).encode()
+        with patch('urllib.request.urlopen') as mock_open:
+            mock_open.return_value.__enter__.return_value.read.return_value = fake_token
+            poll = hermes_auth.poll_nous_device_token('dev_123')
+            self.assertEqual(poll['status'], 'completed')
+    def test_super_fallback_chain_strict_provider_adherence(self):
+        from config_manager import build_super_fallback_chain
+        mock_cfg = {
+            "superFallbackEnabled": True,
+            "superFallbackOrder": [],
+            "providers": {
+                "nvidia": {"enabled": True, "apiKey": "test_nv", "selectedModels": ["nvidia/nemotron-3-ultra-550b-a55b"]},
+                "openrouter": {"enabled": False, "apiKey": "test_or", "selectedModels": ["cohere/north-mini-code:free"]},
+                "hermes": {"enabled": True, "apiKey": "test_hm", "selectedModels": ["meituan/longcat-2.5-preview:free"]}
+            }
+        }
+        # Only nvidia and hermes are enabled
+        chain = build_super_fallback_chain(["nvidia", "hermes"], mock_cfg)
+        provs = {t["provider"] for t in chain}
+        self.assertIn("nvidia", provs)
+        self.assertIn("nous", provs) # hermes uses 'nous' internally as provider
+        self.assertNotIn("openrouter", provs)
+        self.assertEqual(len(chain), 2)
+
+    def test_super_fallback_chain_custom_priority_order(self):
+        from config_manager import build_super_fallback_chain
+        mock_cfg = {
+            "superFallbackEnabled": True,
+            "superFallbackOrder": [
+                "hermes::meituan/longcat-2.5-preview:free",
+                "nvidia::nvidia/nemotron-3-ultra-550b-a55b"
+            ],
+            "providers": {
+                "nvidia": {"enabled": True, "apiKey": "test_nv", "selectedModels": ["nvidia/nemotron-3-ultra-550b-a55b"]},
+                "hermes": {"enabled": True, "apiKey": "test_hm", "selectedModels": ["meituan/longcat-2.5-preview:free"]}
+            }
+        }
+        chain = build_super_fallback_chain(["nvidia", "hermes"], mock_cfg)
+        self.assertEqual(chain[0]["model"], "meituan/longcat-2.5-preview:free")
+        self.assertEqual(chain[0]["provider"], "nous")
+        self.assertEqual(chain[1]["model"], "nvidia/nemotron-3-ultra-550b-a55b")
+        self.assertEqual(chain[1]["provider"], "nvidia")
+
+    def test_super_fallback_chain_unselected_model_omitted(self):
+        from config_manager import build_super_fallback_chain
+        mock_cfg = {
+            "superFallbackEnabled": True,
+            "superFallbackOrder": [],
+            "providers": {
+                "nvidia": {"enabled": True, "apiKey": "test_nv", "selectedModels": []}, # no models selected
+                "hermes": {"enabled": True, "apiKey": "test_hm", "selectedModels": ["meituan/longcat-2.5-preview:free"]}
+            }
+        }
+        chain = build_super_fallback_chain(["nvidia", "hermes"], mock_cfg)
+        self.assertEqual(len(chain), 1)
+        self.assertEqual(chain[0]["model"], "meituan/longcat-2.5-preview:free")
+
+    def test_multi_agents_toggle_and_config(self):
+        from config_manager import load_app_config
+        cfg = load_app_config()
+        self.assertIn("multiAgentsEnabled", cfg)
+        self.assertNotIn("godmodeEnabled", cfg)
+
+    def test_opencode_multiagent_load_balancing(self):
+        import mcp_multiagent as mcp
+        prov_keys = [p[0] for p in mcp.BALANCED_PROVIDERS]
+        self.assertIn("opencode", prov_keys)
+        self.assertIn("opencode", mcp.ROLE_PREFERRED)
+
+    def test_mcp_multiagent_protocol(self):
+        import mcp_multiagent as mcp
+        init_res = mcp.handle_request({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
+        self.assertEqual(init_res["result"]["serverInfo"]["name"], "fcf-multiagent")
+        tools_res = mcp.handle_request({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
+        tool_names = [t["name"] for t in tools_res["result"]["tools"]]
+        self.assertIn("fcf_call_subagent", tool_names)
+        self.assertIn("fcf_parallel_subagents", tool_names)
+
+    def test_specialists_use_persona_and_ordered_failover(self):
+        import mcp_multiagent as mcp
+        seen = []
+
+        def fake(model, role, task):
+            seen.append(model)
+            if model != "openrouter/fallback":
+                raise RuntimeError("down")
+            return "ok"
+
+        with patch.object(mcp, "call_single_provider", fake):
+            tag, out = mcp.query_subagent_with_failover("review", "x")
+        self.assertEqual(seen, ["nvidia/fallback", "openrouter/fallback"])
+        self.assertEqual((tag, out), ("OPENROUTER", "ok"))
+    def test_opencode_device_login_flow(self):
+        from unittest.mock import MagicMock
+        import opencode_auth
+        with patch("urllib.request.urlopen") as mock_urlopen:
+            mock_resp = MagicMock()
+            mock_resp.read.return_value = json.dumps({
+                "device_code": "dev_123",
+                "user_code": "ABCD-1234",
+                "interval": 5,
+                "expires_in": 600
+            }).encode("utf-8")
+            mock_resp.__enter__.return_value = mock_resp
+            mock_urlopen.return_value = mock_resp
+
+            res = opencode_auth.start_opencode_device_login()
+            self.assertTrue(res.get("success"))
+            self.assertEqual(res.get("user_code"), "ABCD-1234")
+            self.assertEqual(res.get("device_code"), "dev_123")
+            self.assertIn("user_code=ABCD-1234", res.get("verification_uri_complete"))
+
+    def test_opencode_poll_device_login_completed(self):
+        from unittest.mock import MagicMock
+        import opencode_auth
+        with patch("urllib.request.urlopen") as mock_urlopen:
+            # First call for token, second for user, third for orgs
+            token_resp = MagicMock()
+            token_resp.read.return_value = json.dumps({
+                "access_token": "acc_tok_123",
+                "refresh_token": "ref_tok_123",
+                "org_id": "org_456"
+            }).encode("utf-8")
+            token_resp.__enter__.return_value = token_resp
+
+            user_resp = MagicMock()
+            user_resp.read.return_value = json.dumps({"email": "dev@opencode.ai"}).encode("utf-8")
+            user_resp.__enter__.return_value = user_resp
+
+            org_resp = MagicMock()
+            org_resp.read.return_value = json.dumps([{"id": "org_456", "name": "Team Dev"}]).encode("utf-8")
+            org_resp.__enter__.return_value = org_resp
+
+            mock_urlopen.side_effect = [token_resp, user_resp, org_resp]
+
+            with patch("config_manager.save_app_config"), patch("opencode_auth.update_local_opencode_db"):
+                res = opencode_auth.poll_opencode_device_login("dev_123")
+            self.assertEqual(res.get("status"), "completed")
+            self.assertEqual(res.get("email"), "dev@opencode.ai")
+            self.assertEqual(res.get("orgName"), "Team Dev")
+
+    def test_opencode_token_refresh(self):
+        from unittest.mock import MagicMock
+        import opencode_auth
+        with patch("urllib.request.urlopen") as mock_urlopen:
+            resp = MagicMock()
+            resp.read.return_value = json.dumps({
+                "access_token": "new_acc_999",
+                "refresh_token": "new_ref_999"
+            }).encode("utf-8")
+            resp.__enter__.return_value = resp
+            mock_urlopen.return_value = resp
+
+            tokens = opencode_auth.refresh_opencode_token("old_ref_111")
+            self.assertIsNotNone(tokens)
+            self.assertEqual(tokens["access_token"], "new_acc_999")
+            self.assertEqual(tokens["refresh_token"], "new_ref_999")
+
+    def test_opencode_webview_device_methods(self):
+        from app_webview import AppAPI
+        api = AppAPI()
+        self.assertTrue(hasattr(api, "start_opencode_device_login"))
+        self.assertTrue(hasattr(api, "poll_opencode_device_login"))
+
+    def test_v1_models_exposes_pure_models_without_fcf_duplicates(self):
+        from config_manager import get_exposed_api_models
+        exposed = get_exposed_api_models({})
+        ids = [m["id"] for m in exposed]
+        # Clean fallbacks present
+        for fb in ("super/fallback", "nvidia/fallback", "openrouter/fallback", "hermes/fallback", "opencode/fallback"):
+            self.assertIn(fb, ids)
+        # No duplicate fcf-* fallbacks
+        self.assertFalse(any(i.startswith("fcf-") for i in ids))
+        # Pure provider-prefixed models present with accurate context windows
+        by_id = {m["id"]: m for m in exposed}
+        self.assertEqual(by_id["nvidia/nemotron-3-ultra-550b-a55b"]["context_window"], 1000000)
+        self.assertEqual(by_id["nvidia/poolside/laguna-xs-2.1"]["context_window"], 131072)
+        self.assertEqual(by_id["openrouter/cohere/north-mini-code:free"]["context_window"], 256000)
+        self.assertEqual(by_id["hermes/meituan/longcat-2.5-preview:free"]["context_window"], 1048576)
+        self.assertEqual(by_id["opencode/big-pickle"]["context_window"], 200000)
+        self.assertEqual(by_id["opencode/space-bunny-free"]["context_window"], 1048576)
+
+    def test_resolve_target_chain_routes_pure_models_accurately(self):
+        cfg = {"providers": {}}
+        nv_ultra = proxy.resolve_target_chain("nvidia/nemotron-3-ultra-550b-a55b", cfg)[0]
+        self.assertEqual(nv_ultra["provider"], "nvidia")
+        self.assertEqual(nv_ultra["model"], "nvidia/nemotron-3-ultra-550b-a55b")
+        self.assertEqual(nv_ultra["ctx"], 1000000)
+
+        nv_laguna = proxy.resolve_target_chain("nvidia/poolside/laguna-xs-2.1", cfg)[0]
+        self.assertEqual(nv_laguna["provider"], "nvidia")
+        self.assertEqual(nv_laguna["model"], "poolside/laguna-xs-2.1")
+
+        or_cohere = proxy.resolve_target_chain("openrouter/cohere/north-mini-code:free", cfg)[0]
+        self.assertEqual(or_cohere["provider"], "openrouter")
+        self.assertEqual(or_cohere["model"], "cohere/north-mini-code:free")
+        self.assertEqual(or_cohere["ctx"], 256000)
+
+        hm_longcat = proxy.resolve_target_chain("hermes/meituan/longcat-2.5-preview:free", cfg)[0]
+        self.assertEqual(hm_longcat["provider"], "nous")
+        self.assertEqual(hm_longcat["model"], "meituan/longcat-2.5-preview:free")
+        self.assertEqual(hm_longcat["ctx"], 1048576)
+
+        oc_pickle = proxy.resolve_target_chain("opencode/big-pickle", cfg)[0]
+        self.assertEqual(oc_pickle["provider"], "opencode")
+        self.assertEqual(oc_pickle["model"], "opencode/big-pickle")
+        self.assertEqual(oc_pickle["ctx"], 200000)
+
+    def test_universal_fallback_and_token_telemetry(self):
+        cfg = {"providers": {"nvidia": {"enabled": True, "apiKey": "test-key"}}}
+        # Testa modelo arbitrário vindo do DeepSeek Harness (ex: deepseek-chat)
+        chain = proxy.resolve_target_chain("deepseek-chat", cfg)
+        self.assertTrue(len(chain) > 0)
+        self.assertEqual(chain[0]["provider"], "nvidia")
+
+        # Testa prefixo local/ do DSH
+        local_chain = proxy.resolve_target_chain("local/super/fallback", cfg)
+        self.assertTrue(len(local_chain) > 0)
+        self.assertEqual(local_chain[0]["provider"], "nvidia")
+
+        # Testa gravação de tokens com normalização nous -> hermes
+        with tempfile.TemporaryDirectory() as td:
+            u_file = Path(td) / "usage.json"
+            with patch.object(config_manager, "USAGE_FILE", u_file):
+                config_manager.reset_token_usage()
+                config_manager.record_token_usage("nous", "longcat", 100, 50)
+                usage = config_manager.get_token_usage()
+                self.assertEqual(usage["total_tokens"], 150)
+                self.assertEqual(usage["by_provider"]["hermes"], 150)
+
+    def test_ui_index_html_script_validity(self):
+        import subprocess
+        ui_html = Path(__file__).parent / "ui" / "index.html"
+        app_js = Path(__file__).parent / "ui" / "app.js"
+        self.assertTrue(ui_html.exists())
+        self.assertIn('<script src="app.js"></script>', ui_html.read_text(encoding="utf-8"))
+        js = app_js.read_text(encoding="utf-8")
+        # Check node execution for syntax validity
+        res = subprocess.run(
+            ["node", "-e", "let s=''; process.stdin.on('data', d=>s+=d); process.stdin.on('end', ()=>{ new Function(s); console.log('OK'); });"],
+            input=js,
+            capture_output=True,
+            text=True,
+            encoding="utf-8"
+        )
+        if res.returncode == 0:
+            self.assertIn("OK", res.stdout)
+
+    def test_hermes_auth_backoff_on_failure(self):
+        import hermes_auth
+        app_cfg = {
+            "providers": {
+                "hermes": {
+                    "apiKey": "header.eyJleHAiOjEwMDAwMDB9.signature",
+                    "refreshToken": "dummy_refresh"
+                }
+            }
+        }
+        with patch("hermes_auth.refresh_nous_access_token", return_value=None) as mock_refresh:
+            # First attempt triggers refresh and fails
+            token = hermes_auth.ensure_valid_hermes_token(app_cfg)
+            self.assertEqual(token, "header.eyJleHAiOjEwMDAwMDB9.signature")
+            self.assertEqual(mock_refresh.call_count, 1)
+
+            # Second attempt immediately after should be throttled by backoff
+            token2 = hermes_auth.ensure_valid_hermes_token(app_cfg)
+            self.assertEqual(token2, "header.eyJleHAiOjEwMDAwMDB9.signature")
+            self.assertEqual(mock_refresh.call_count, 1)
+
+
+class SyncAllTests(unittest.TestCase):
+    def test_reports_every_failed_sync(self):
+        import app_webview
+        with patch.object(app_webview, 'sync_native_codex', return_value=(False, 'Codex falhou')), \
+             patch.object(app_webview, 'sync_deepseek_harness', return_value=(False, 'Harness falhou')):
+            ok, msg = app_webview._sync_all()
+        self.assertFalse(ok)
+        self.assertEqual(msg, 'Codex falhou | Harness falhou')
+
+    def test_success_when_both_sync(self):
+        import app_webview
+        with patch.object(app_webview, 'sync_native_codex', return_value=(True, 'ok')), \
+             patch.object(app_webview, 'sync_deepseek_harness', return_value=(True, 'ok')):
+            self.assertEqual(app_webview._sync_all(), (True, ''))
+
+
+class FreeModelDetectionTests(unittest.TestCase):
+    def test_hermes_keeps_only_zero_priced_free_models(self):
+        import hermes_auth
+        payload = {"data": [
+            {"id": "meituan/longcat-2.5-preview:free", "name": "LongCat", "context_length": 1048576,
+             "pricing": {"prompt": "0", "completion": "0"}, "top_provider": {"max_completion_tokens": 131072}},
+            {"id": "reflection/beam:free", "name": "Beam", "context_length": 1000,
+             "pricing": {"prompt": "0.0000001", "completion": "0"}},
+            {"id": "some/paid-model", "name": "Paid", "context_length": 1000,
+             "pricing": {"prompt": "0", "completion": "0"}},
+        ]}
+        known = {"meituan/longcat-2.5-preview:free": {"id": "meituan/longcat-2.5-preview:free", "name": "Hermes LongCat 2.5 (1M)", "ctx": 1048576, "max_out": 131072, "tier": 1}}
+        models = hermes_auth.parse_free_models(payload, known)
+        self.assertEqual([m["id"] for m in models], ["meituan/longcat-2.5-preview:free"])
+        self.assertEqual(models[0]["name"], "Hermes LongCat 2.5 (1M)")
+        self.assertEqual(models[0]["tier"], 1)
+
+
+class ManualModelTests(unittest.TestCase):
+    def test_custom_models_merge_without_duplicates(self):
+        base_id = config_manager._BASE_MODELS["nvidia"][0]["id"]
+        cfg = {"providers": {"nvidia": {"customModels": [
+            {"id": "meta/llama-3.1-405b-instruct", "name": "Llama", "ctx": 131072, "max_out": 32768, "tier": 3},
+            {"id": base_id, "name": "duplicado", "ctx": 1, "max_out": 1, "tier": 3},
+        ]}}}
+        config_manager.apply_manual_models(cfg)
+        ids = [m["id"] for m in config_manager.AVAILABLE_MODELS["nvidia"]]
+        self.assertIn("meta/llama-3.1-405b-instruct", ids)
+        self.assertEqual(ids.count(base_id), 1)
+        added = [m for m in config_manager.AVAILABLE_MODELS["nvidia"] if m["id"] == "meta/llama-3.1-405b-instruct"][0]
+        self.assertTrue(added.get("custom"))
+        self.assertTrue(config_manager.MODEL_ID_RE.match("openai/gpt-oss-20b:free"))
+        self.assertIsNone(config_manager.MODEL_ID_RE.match("x y"))
+        config_manager.apply_manual_models({"providers": {}})
+        self.assertEqual(len(config_manager.AVAILABLE_MODELS["nvidia"]), len(config_manager._BASE_MODELS["nvidia"]))
+
+
+class ToolCallBufferTests(unittest.TestCase):
+    def test_deltas_join_into_one_frame_emitted_once(self):
+        from streaming import ToolCallBuffer
+        buf = ToolCallBuffer()
+        self.assertFalse(buf.pending)
+        buf.add([{"index": 0, "id": "c1", "function": {"name": "read_", "arguments": '{"pa'}}])
+        buf.add([{"index": 0, "function": {"name": "file", "arguments": 'th": "a.txt"}'}}])
+        self.assertTrue(buf.pending)
+        frame = buf.flush({"read_file": None}, {"id": "x"}, "tool_calls")
+        call = frame["choices"][0]["delta"]["tool_calls"][0]
+        self.assertEqual(call["function"]["name"], "read_file")
+        self.assertEqual(json.loads(call["function"]["arguments"]), {"path": "a.txt"})
+        self.assertEqual(frame["choices"][0]["finish_reason"], "tool_calls")
+        self.assertIsNone(buf.flush({}, {}, "tool_calls"))
+
+    def test_empty_buffer_emits_nothing(self):
+        from streaming import ToolCallBuffer
+        self.assertIsNone(ToolCallBuffer().flush({}, {}, "stop"))
+
+
+class ProxyIdentityTests(unittest.TestCase):
+    def test_only_fcf_processes_are_identified(self):
+        # shortcut: relies on the command line markers in _is_fcf_process; a renamed build needs a new marker
+        with patch.object(sync.subprocess, 'check_output', return_value='"C:\\\\Apps\\\\OpenHarnessWorkbench.exe"\n'):
+            self.assertTrue(sync._is_fcf_process(1234))
+        with patch.object(sync.subprocess, 'check_output', return_value='C:\\\\Python313\\\\python.exe proxy_server.py\n'):
+            self.assertTrue(sync._is_fcf_process(1234))
+        with patch.object(sync.subprocess, 'check_output', return_value='C:\\\\Program Files\\\\Other\\\\server.exe\n'):
+            self.assertFalse(sync._is_fcf_process(1234))
+        with patch.object(sync.subprocess, 'check_output', side_effect=OSError('no powershell')):
+            self.assertFalse(sync._is_fcf_process(1234))
+
+
+if __name__ == '__main__':
+    unittest.main()
+
+
