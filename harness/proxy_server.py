@@ -33,7 +33,7 @@ from typing import Any, Dict, Optional
 
 from harness.config_manager import load_app_config, get_exposed_api_models
 
-PROXY_VERSION = "1.1.0"
+PROXY_VERSION = "1.0.0"
 
 
 class ThreadingHTTPServer(socketserver.ThreadingMixIn, HTTPServer):

@@ -183,7 +183,7 @@ def handle_request(req: dict) -> dict | None:
                 "capabilities": {"tools": {}},
                 "serverInfo": {
                     "name": "fcf-multiagent",
-                    "version": "1.1.0"
+                    "version": "1.0.0"
                 }
             }
         }

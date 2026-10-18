@@ -1,5 +1,7 @@
 # Harness Workbench
 
+Versão 1.0.0.
+
 Proxy local de failover entre provedores gratuitos (NVIDIA NIM, OpenRouter, Nous Hermes, OpenCode Zen), com interface desktop em pywebview.
 
 O proxy escuta em `127.0.0.1:10100` e expõe `/v1/responses`, `/v1/chat/completions`, `/v1/models` e `/healthz`. O Codex e o DeepSeek Harness apontam para ele.
