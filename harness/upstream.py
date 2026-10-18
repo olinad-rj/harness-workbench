@@ -6,7 +6,7 @@ import json
 import urllib.error
 from typing import Any
 
-from config_manager import load_app_config
+from harness.config_manager import load_app_config
 
 PROVIDER_ENDPOINTS = {
     "nvidia": "https://integrate.api.nvidia.com/v1/chat/completions",
@@ -35,7 +35,7 @@ def prepare_request(endpoint: str, api_key: str, payload: dict[str, Any], target
         headers["HTTP-Referer"] = "https://github.com/danilorij/free-codex-fallback"
         headers["X-Title"] = "Free Codex Fallback"
     elif "opencode" in endpoint or target_desc.startswith("opencode/"):
-        from opencode_auth import build_opencode_headers, prepare_opencode_payload
+        from harness.opencode_auth import build_opencode_headers, prepare_opencode_payload
         org_id = load_app_config().get("providers", {}).get("opencode", {}).get("orgId", "")
         headers = build_opencode_headers(api_key, org_id)
         payload = prepare_opencode_payload(payload)

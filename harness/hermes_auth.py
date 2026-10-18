@@ -201,7 +201,7 @@ def ensure_valid_hermes_token(app_cfg: dict) -> str:
             hermes_data["apiKey"] = new_tokens["access_token"]
             if new_tokens.get("refresh_token"):
                 hermes_data["refreshToken"] = new_tokens["refresh_token"]
-            from config_manager import save_app_config
+            from harness.config_manager import save_app_config
             save_app_config(app_cfg)
             return new_tokens["access_token"]
         else:
@@ -240,7 +240,7 @@ def parse_free_models(payload: Dict[str, Any], known: Dict[str, Dict[str, Any]])
 
 def fetch_live_free_models() -> list[Dict[str, Any]]:
     """Consulta a lista pública de modelos da Nous e devolve só os gratuitos (vazio em caso de falha)."""
-    from config_manager import AVAILABLE_MODELS
+    from harness.config_manager import AVAILABLE_MODELS
     known = {m["id"]: m for m in AVAILABLE_MODELS.get("hermes", [])}
     req = urllib.request.Request(
         f"{NOUS_INFERENCE_URL}/models",

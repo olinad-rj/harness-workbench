@@ -180,7 +180,7 @@ def poll_opencode_device_login(device_code: str) -> Dict[str, Any]:
                 pass
 
             # Salva na configuração global do Workbench
-            from config_manager import load_app_config, save_app_config, DEFAULT_SELECTED_MODELS
+            from harness.config_manager import load_app_config, save_app_config, DEFAULT_SELECTED_MODELS
             cfg = load_app_config()
             p_oc = cfg.setdefault("providers", {}).setdefault("opencode", {})
             p_oc["enabled"] = True
@@ -272,7 +272,7 @@ def ensure_valid_opencode_token(app_cfg: dict) -> str:
             opencode_data["apiKey"] = new_tokens["access_token"]
             if new_tokens.get("refresh_token"):
                 opencode_data["refreshToken"] = new_tokens["refresh_token"]
-            from config_manager import save_app_config
+            from harness.config_manager import save_app_config
             save_app_config(app_cfg)
             update_local_opencode_db(
                 new_tokens["access_token"],
@@ -355,7 +355,7 @@ def fetch_live_free_models() -> List[Dict[str, Any]]:
     Consulta o endpoint oficial da OpenCode Zen e retorna todos os modelos
     gratuitos ativos no momento com suas janelas de contexto reais.
     """
-    from config_manager import AVAILABLE_MODELS
+    from harness.config_manager import AVAILABLE_MODELS
     known = {m["id"]: m for m in AVAILABLE_MODELS.get("opencode", [])}
     req = urllib.request.Request(
         OPENCODE_MODELS_URL,

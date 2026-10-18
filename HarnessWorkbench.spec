@@ -3,7 +3,7 @@ from PyInstaller.utils.hooks import collect_all
 
 datas = [('ui', 'ui'), ('model_template.json', '.'), ('mcp_multiagent.py', '.')] 
 binaries = []
-hiddenimports = ['pythonnet', 'clr', 'clr_loader', 'win32crypt', 'win32api', 'opencode_auth', 'hermes_auth', 'mcp_multiagent']
+hiddenimports = ['pythonnet', 'clr', 'clr_loader', 'win32crypt', 'win32api', 'harness.opencode_auth', 'harness.hermes_auth', 'mcp_multiagent']
 tmp_ret = collect_all('webview')
 datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
 
@@ -42,5 +42,5 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
-    icon=['icon.ico'],
+    icon=['assets/icon.ico'],
 )

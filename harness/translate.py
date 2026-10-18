@@ -6,7 +6,7 @@ import json
 import uuid
 from typing import Any
 
-from compaction_bridge import expand_input
+from harness.compaction_bridge import expand_input
 
 
 def parse_responses_to_chat_messages(payload: dict[str, Any]) -> list[dict[str, Any]]:

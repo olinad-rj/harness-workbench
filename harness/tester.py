@@ -15,7 +15,7 @@ PROXY_COMPLETIONS_URL = "http://127.0.0.1:10100/v1/chat/completions"
 
 def test_alias(alias: str, test_prompt: str = "Responda em uma frase curta confirmando que você está online.", max_tokens: int = 1024, timeout: int = 100, ensure_proxy: bool = True) -> Dict[str, Any]:
     if ensure_proxy:
-        from codex_sync import restart_proxy_service
+        from harness.codex_sync import restart_proxy_service
         ok, message = restart_proxy_service()
         if not ok:
             return {"success": False, "alias": alias, "error": message, "latency": 0}

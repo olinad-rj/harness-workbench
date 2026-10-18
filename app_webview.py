@@ -36,7 +36,7 @@ else:
     BASE_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(BASE_DIR))
 
-from config_manager import (
+from harness.config_manager import (
     MANUAL_PROVIDERS,
     MODEL_ID_RE,
     apply_manual_models,
@@ -49,14 +49,14 @@ from config_manager import (
     get_token_usage,
     reset_token_usage
 )
-from codex_sync import (
+from harness.codex_sync import (
     sync_native_codex,
     restart_proxy_service,
     sync_and_restart_codex,
     restore_native_codex,
     sync_deepseek_harness
 )
-from tester import test_alias
+from harness.tester import test_alias
 
 def _sync_all():
     """Sincroniza Codex e Harness; devolve (ok, mensagens de falha) sem engolir erros."""
@@ -226,7 +226,7 @@ class AppAPI:
     def start_hermes_device_login(self):
         """Inicia o fluxo oficial de login via Device Code no portal da Nous Research."""
         try:
-            import hermes_auth
+            from harness import hermes_auth
             res = hermes_auth.request_nous_device_code()
             if res.get("success") and res.get("verification_uri_complete"):
                 hermes_auth.open_verification_page(res["verification_uri_complete"])
@@ -238,7 +238,7 @@ class AppAPI:
     def poll_hermes_device_login(self, device_code: str):
         """Verifica se o usuário já aprovou o código no portal da Nous."""
         try:
-            import hermes_auth
+            from harness import hermes_auth
             poll = hermes_auth.poll_nous_device_token(device_code)
             if poll.get("status") == "completed":
                 access_token = poll["access_token"]
@@ -267,7 +267,7 @@ class AppAPI:
     def detect_opencode(self):
         """Detecta automaticamente as credenciais salvas no banco SQLite do OpenCode."""
         try:
-            import opencode_auth
+            from harness import opencode_auth
             cred = opencode_auth.detect_local_opencode_credential()
             if not cred:
                 return {"success": False, "message": "Nenhuma credencial do OpenCode detectada em ~/.local/share/opencode."}
@@ -292,7 +292,7 @@ class AppAPI:
     def start_opencode_device_login(self):
         """Inicia o fluxo OAuth via navegador oficial do OpenCode Console."""
         try:
-            import opencode_auth
+            from harness import opencode_auth
             res = opencode_auth.start_opencode_device_login()
             if res.get("success") and res.get("verification_uri_complete"):
                 import webbrowser
@@ -305,7 +305,7 @@ class AppAPI:
     def poll_opencode_device_login(self, device_code: str):
         """Verifica se o usuário já aprovou a conexão no OpenCode Console."""
         try:
-            import opencode_auth
+            from harness import opencode_auth
             poll = opencode_auth.poll_opencode_device_login(device_code)
             if poll.get("status") == "completed":
                 ok, msg = _sync_all()
@@ -321,7 +321,7 @@ class AppAPI:
     def refresh_opencode_models(self):
         """Puxa a lista dinâmica atualizada de modelos gratuitos diretamente da API do OpenCode."""
         try:
-            import opencode_auth
+            from harness import opencode_auth
             models = opencode_auth.fetch_live_free_models()
             AVAILABLE_MODELS["opencode"] = models
             ok, msg = _sync_all()
@@ -333,7 +333,7 @@ class AppAPI:
 
     def open_browser_url(self, url: str):
         try:
-            import hermes_auth
+            from harness import hermes_auth
             return {"success": hermes_auth.open_verification_page(url)}
         except Exception as e:
             return {"success": False, "message": str(e)}
@@ -388,7 +388,7 @@ class AppAPI:
     def run_benchmark(self):
         """Executa um benchmark de latência nos modelos ativos da cascata, em paralelo e sem travar a API."""
         try:
-            from codex_sync import restart_proxy_service
+            from harness.codex_sync import restart_proxy_service
             ok, message = restart_proxy_service()
             if not ok:
                 return {"success": False, "message": message}
@@ -477,8 +477,8 @@ class AppAPI:
 
 def _refresh_free_models_once():
     """Atualiza a lista de modelos gratuitos do OpenCode e da Nous; falha mantém o catálogo atual."""
-    import opencode_auth
-    import hermes_auth
+    from harness import opencode_auth
+    from harness import hermes_auth
     for name, fetch in (("opencode", opencode_auth.fetch_live_free_models), ("hermes", hermes_auth.fetch_live_free_models)):
         models = fetch()
         if models:
@@ -563,7 +563,7 @@ if __name__ == "__main__":
         diagnostic.write_text(json.dumps({'success': ok, 'message': message}), encoding='utf-8')
         raise SystemExit(0 if ok else 1)
     elif '--proxy' in sys.argv:
-        import proxy_server
+        from harness import proxy_server
         if not proxy_server.start_embedded_proxy():
             raise SystemExit(1)
         if proxy_server._server_thread:

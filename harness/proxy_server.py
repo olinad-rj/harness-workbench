@@ -21,17 +21,17 @@ import gzip
 import zlib
 import zstandard
 from urllib.parse import urlsplit
-from responses_bridge import ResponseBridge, stream_chunks, translate_tools, normalize_tool_arguments
-from websocket_bridge import serve_websocket
-from compaction_bridge import expand_input, serve_compaction
-from routing import resolve_target_chain
-from translate import parse_responses_to_chat_messages
-from streaming import ToolCallBuffer, sse_data
-from upstream import PROVIDER_ENDPOINTS, format_error_detail, prepare_request, provider_key, read_http_error
+from harness.responses_bridge import ResponseBridge, stream_chunks, translate_tools, normalize_tool_arguments
+from harness.websocket_bridge import serve_websocket
+from harness.compaction_bridge import expand_input, serve_compaction
+from harness.routing import resolve_target_chain
+from harness.translate import parse_responses_to_chat_messages
+from harness.streaming import ToolCallBuffer, sse_data
+from harness.upstream import PROVIDER_ENDPOINTS, format_error_detail, prepare_request, provider_key, read_http_error
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from typing import Any, Dict, Optional
 
-from config_manager import load_app_config, get_exposed_api_models
+from harness.config_manager import load_app_config, get_exposed_api_models
 
 PROXY_VERSION = "1.1.0"
 
@@ -250,13 +250,13 @@ class ProxyRequestHandler(BaseHTTPRequestHandler):
             api_key = app_cfg.get("providers", {}).get(cfg_prov_key, {}).get("apiKey", "")
             if cfg_prov_key == "hermes":
                 try:
-                    from hermes_auth import ensure_valid_hermes_token
+                    from harness.hermes_auth import ensure_valid_hermes_token
                     api_key = ensure_valid_hermes_token(app_cfg)
                 except Exception:
                     pass
             elif cfg_prov_key == "opencode":
                 try:
-                    from opencode_auth import ensure_valid_opencode_token
+                    from harness.opencode_auth import ensure_valid_opencode_token
                     api_key = ensure_valid_opencode_token(app_cfg)
                 except Exception:
                     pass
@@ -317,13 +317,13 @@ class ProxyRequestHandler(BaseHTTPRequestHandler):
             api_key = app_cfg.get("providers", {}).get(cfg_prov_key, {}).get("apiKey", "")
             if cfg_prov_key == "hermes":
                 try:
-                    from hermes_auth import ensure_valid_hermes_token
+                    from harness.hermes_auth import ensure_valid_hermes_token
                     api_key = ensure_valid_hermes_token(app_cfg)
                 except Exception:
                     pass
             elif cfg_prov_key == "opencode":
                 try:
-                    from opencode_auth import ensure_valid_opencode_token
+                    from harness.opencode_auth import ensure_valid_opencode_token
                     api_key = ensure_valid_opencode_token(app_cfg)
                 except Exception:
                     pass
@@ -457,7 +457,7 @@ class ProxyRequestHandler(BaseHTTPRequestHandler):
                     self.wfile.flush()
                 self.close_connection = True
                 try:
-                    from config_manager import record_token_usage
+                    from harness.config_manager import record_token_usage
                     raw_messages = payload.get("messages", [])
                     in_est = max(1, len(json.dumps(raw_messages, ensure_ascii=False)) // 4)
                     if captured_usage:
@@ -537,7 +537,7 @@ class ProxyRequestHandler(BaseHTTPRequestHandler):
                 self.end_headers()
                 self.wfile.write(body)
                 try:
-                    from config_manager import record_token_usage
+                    from harness.config_manager import record_token_usage
                     in_est = max(1, len(json.dumps(payload.get("messages", []))) // 4)
                     out_est = max(1, len(final_text) // 4)
                     prov_key = target_desc.split('/', 1)[0]
@@ -564,7 +564,7 @@ class ProxyRequestHandler(BaseHTTPRequestHandler):
                 self.end_headers()
                 self.wfile.write(body)
                 try:
-                    from config_manager import record_token_usage
+                    from harness.config_manager import record_token_usage
                     parsed_usage = None
                     try:
                         parsed_resp = json.loads(body.decode("utf-8"))
@@ -658,7 +658,7 @@ class ProxyRequestHandler(BaseHTTPRequestHandler):
                 self.end_headers()
                 self.wfile.write(body)
             try:
-                from config_manager import record_token_usage
+                from harness.config_manager import record_token_usage
                 u = getattr(bridge, "usage", None) or {}
                 in_tok = u.get("input_tokens") or max(1, len(json.dumps(chat_payload.get("messages", []))) // 4)
                 out_tok = u.get("output_tokens") or 50
@@ -738,13 +738,3 @@ def stop_embedded_proxy():
         except Exception:
             pass
         _server_instance = None
-
-
-if __name__ == '__main__':
-    if not start_embedded_proxy():
-        raise SystemExit('Porta 10100 ocupada ou proxy incompatível')
-    try:
-        if _server_thread:
-            _server_thread.join()
-    except KeyboardInterrupt:
-        stop_embedded_proxy()

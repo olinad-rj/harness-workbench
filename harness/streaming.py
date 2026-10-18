@@ -6,7 +6,7 @@ import json
 import uuid
 from typing import Any, Dict, Optional
 
-from responses_bridge import normalize_tool_arguments
+from harness.responses_bridge import normalize_tool_arguments
 
 
 def sse_data(obj: Any) -> bytes:

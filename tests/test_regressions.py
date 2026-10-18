@@ -1,4 +1,5 @@
 import json
+import sys
 import tempfile
 import threading
 import tomllib
@@ -6,16 +7,16 @@ import unittest
 import urllib.request
 import urllib.error
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from unittest.mock import patch
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-import proxy_server as proxy
-import codex_sync as sync
-from responses_bridge import ResponseBridge
+from harness import proxy_server as proxy
+from harness import codex_sync as sync
+from harness.responses_bridge import ResponseBridge
 import zstandard
 from websockets.sync.client import connect
-import config_manager
-
-
+from harness import config_manager
 class Upstream(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -310,7 +311,7 @@ class ConfigTests(unittest.TestCase):
                 self.assertEqual(config.read_text(), 'model = "original"\n')
 
     def test_corrupt_config_is_preserved(self):
-        import config_manager as manager
+        from harness import config_manager as manager
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'config.json'
             path.write_text('{broken')
@@ -320,7 +321,7 @@ class ConfigTests(unittest.TestCase):
                 self.assertEqual(path.read_text(), '{broken')
 
     def test_encryption_never_silently_saves_plaintext(self):
-        import config_manager as manager
+        from harness import config_manager as manager
         with patch('win32crypt.CryptProtectData', side_effect=RuntimeError('test')):
             with self.assertRaises(RuntimeError):
                 manager._encrypt_secret('secret')
@@ -339,7 +340,7 @@ class ConfigTests(unittest.TestCase):
 
 
     def test_reasoning_and_thinking_stripped_from_output_text(self):
-        from responses_bridge import ResponseBridge
+        from harness.responses_bridge import ResponseBridge
         bridge = ResponseBridge('fcf-super-fallback')
         # 1. Reasoning/reasoning_content chunks must NOT become output_text
         reasoning_chunk = {
@@ -365,7 +366,7 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(bridge.items[0]['content'][0]['text'], 'Resposta visivel')
 
     def test_nemotron_style_multi_chunk_reasoning(self):
-        from responses_bridge import ResponseBridge
+        from harness.responses_bridge import ResponseBridge
         bridge = ResponseBridge('nvidia/nemotron-3-ultra-550b-a55b')
         # Simulate Nemotron stream: multiple reasoning_content chunks
         thought_chunks = [
@@ -394,7 +395,7 @@ class ConfigTests(unittest.TestCase):
         self.assertNotIn('user said', text_content)
 
     def test_hermes_device_code_request(self):
-        import hermes_auth
+        from harness import hermes_auth
         fake_resp = json.dumps({
             'device_code': 'dev_123',
             'user_code': 'ABCD-1234',
@@ -411,7 +412,7 @@ class ConfigTests(unittest.TestCase):
             self.assertEqual(res['device_code'], 'dev_123')
 
     def test_hermes_device_code_poll_completed(self):
-        import hermes_auth
+        from harness import hermes_auth
         fake_token = json.dumps({
             'access_token': 'jwt_access_token_abc',
             'refresh_token': 'rt_xyz',
@@ -422,7 +423,7 @@ class ConfigTests(unittest.TestCase):
             poll = hermes_auth.poll_nous_device_token('dev_123')
             self.assertEqual(poll['status'], 'completed')
     def test_super_fallback_chain_strict_provider_adherence(self):
-        from config_manager import build_super_fallback_chain
+        from harness.config_manager import build_super_fallback_chain
         mock_cfg = {
             "superFallbackEnabled": True,
             "superFallbackOrder": [],
@@ -441,7 +442,7 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(len(chain), 2)
 
     def test_super_fallback_chain_custom_priority_order(self):
-        from config_manager import build_super_fallback_chain
+        from harness.config_manager import build_super_fallback_chain
         mock_cfg = {
             "superFallbackEnabled": True,
             "superFallbackOrder": [
@@ -460,7 +461,7 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(chain[1]["provider"], "nvidia")
 
     def test_super_fallback_chain_unselected_model_omitted(self):
-        from config_manager import build_super_fallback_chain
+        from harness.config_manager import build_super_fallback_chain
         mock_cfg = {
             "superFallbackEnabled": True,
             "superFallbackOrder": [],
@@ -474,7 +475,7 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(chain[0]["model"], "meituan/longcat-2.5-preview:free")
 
     def test_multi_agents_toggle_and_config(self):
-        from config_manager import load_app_config
+        from harness.config_manager import load_app_config
         cfg = load_app_config()
         self.assertIn("multiAgentsEnabled", cfg)
         self.assertNotIn("godmodeEnabled", cfg)
@@ -510,7 +511,7 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual((tag, out), ("OPENROUTER", "ok"))
     def test_opencode_device_login_flow(self):
         from unittest.mock import MagicMock
-        import opencode_auth
+        from harness import opencode_auth
         with patch("urllib.request.urlopen") as mock_urlopen:
             mock_resp = MagicMock()
             mock_resp.read.return_value = json.dumps({
@@ -530,7 +531,7 @@ class ConfigTests(unittest.TestCase):
 
     def test_opencode_poll_device_login_completed(self):
         from unittest.mock import MagicMock
-        import opencode_auth
+        from harness import opencode_auth
         with patch("urllib.request.urlopen") as mock_urlopen:
             # First call for token, second for user, third for orgs
             token_resp = MagicMock()
@@ -551,7 +552,7 @@ class ConfigTests(unittest.TestCase):
 
             mock_urlopen.side_effect = [token_resp, user_resp, org_resp]
 
-            with patch("config_manager.save_app_config"), patch("opencode_auth.update_local_opencode_db"):
+            with patch("harness.config_manager.save_app_config"), patch("harness.opencode_auth.update_local_opencode_db"):
                 res = opencode_auth.poll_opencode_device_login("dev_123")
             self.assertEqual(res.get("status"), "completed")
             self.assertEqual(res.get("email"), "dev@opencode.ai")
@@ -559,7 +560,7 @@ class ConfigTests(unittest.TestCase):
 
     def test_opencode_token_refresh(self):
         from unittest.mock import MagicMock
-        import opencode_auth
+        from harness import opencode_auth
         with patch("urllib.request.urlopen") as mock_urlopen:
             resp = MagicMock()
             resp.read.return_value = json.dumps({
@@ -581,7 +582,7 @@ class ConfigTests(unittest.TestCase):
         self.assertTrue(hasattr(api, "poll_opencode_device_login"))
 
     def test_v1_models_exposes_pure_models_without_fcf_duplicates(self):
-        from config_manager import get_exposed_api_models
+        from harness.config_manager import get_exposed_api_models
         exposed = get_exposed_api_models({})
         ids = [m["id"] for m in exposed]
         # Clean fallbacks present
@@ -648,8 +649,8 @@ class ConfigTests(unittest.TestCase):
 
     def test_ui_index_html_script_validity(self):
         import subprocess
-        ui_html = Path(__file__).parent / "ui" / "index.html"
-        app_js = Path(__file__).parent / "ui" / "app.js"
+        ui_html = Path(__file__).resolve().parents[1] / "ui" / "index.html"
+        app_js = Path(__file__).resolve().parents[1] / "ui" / "app.js"
         self.assertTrue(ui_html.exists())
         self.assertIn('<script src="app.js"></script>', ui_html.read_text(encoding="utf-8"))
         js = app_js.read_text(encoding="utf-8")
@@ -665,7 +666,7 @@ class ConfigTests(unittest.TestCase):
             self.assertIn("OK", res.stdout)
 
     def test_hermes_auth_backoff_on_failure(self):
-        import hermes_auth
+        from harness import hermes_auth
         app_cfg = {
             "providers": {
                 "hermes": {
@@ -674,7 +675,7 @@ class ConfigTests(unittest.TestCase):
                 }
             }
         }
-        with patch("hermes_auth.refresh_nous_access_token", return_value=None) as mock_refresh:
+        with patch("harness.hermes_auth.refresh_nous_access_token", return_value=None) as mock_refresh:
             # First attempt triggers refresh and fails
             token = hermes_auth.ensure_valid_hermes_token(app_cfg)
             self.assertEqual(token, "header.eyJleHAiOjEwMDAwMDB9.signature")
@@ -704,7 +705,7 @@ class SyncAllTests(unittest.TestCase):
 
 class FreeModelDetectionTests(unittest.TestCase):
     def test_hermes_keeps_only_zero_priced_free_models(self):
-        import hermes_auth
+        from harness import hermes_auth
         payload = {"data": [
             {"id": "meituan/longcat-2.5-preview:free", "name": "LongCat", "context_length": 1048576,
              "pricing": {"prompt": "0", "completion": "0"}, "top_provider": {"max_completion_tokens": 131072}},
@@ -741,7 +742,7 @@ class ManualModelTests(unittest.TestCase):
 
 class ToolCallBufferTests(unittest.TestCase):
     def test_deltas_join_into_one_frame_emitted_once(self):
-        from streaming import ToolCallBuffer
+        from harness.streaming import ToolCallBuffer
         buf = ToolCallBuffer()
         self.assertFalse(buf.pending)
         buf.add([{"index": 0, "id": "c1", "function": {"name": "read_", "arguments": '{"pa'}}])
@@ -755,7 +756,7 @@ class ToolCallBufferTests(unittest.TestCase):
         self.assertIsNone(buf.flush({}, {}, "tool_calls"))
 
     def test_empty_buffer_emits_nothing(self):
-        from streaming import ToolCallBuffer
+        from harness.streaming import ToolCallBuffer
         self.assertIsNone(ToolCallBuffer().flush({}, {}, "stop"))
 
 

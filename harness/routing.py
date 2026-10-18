@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List
 
-from config_manager import AVAILABLE_MODELS, build_super_fallback_chain, get_provider_targets, get_public_model_id
+from harness.config_manager import AVAILABLE_MODELS, build_super_fallback_chain, get_provider_targets, get_public_model_id
 
 
 def resolve_target_chain(requested_model: str, app_cfg: dict[str, Any]) -> List[Dict[str, Any]]:

@@ -14,7 +14,7 @@ python app_webview.py
 ## Testes
 
 ```powershell
-python -m unittest test_regressions.py -v
+python -m unittest discover -s tests -v
 ```
 
 ## Teste da interface
@@ -34,18 +34,29 @@ pyinstaller HarnessWorkbench.spec --noconfirm
 
 ## Estrutura
 
-| Arquivo | Responsabilidade |
-|---|---|
-| `app_webview.py` | Janela pywebview e API exposta à interface |
-| `config_manager.py` | Configuração, catálogo de modelos e cadeia de fallback |
-| `proxy_server.py` | Servidor HTTP/SSE do proxy |
-| `responses_bridge.py`, `compaction_bridge.py`, `websocket_bridge.py` | Tradução da Responses API, compactação e WebSocket |
-| `routing.py`, `translate.py`, `streaming.py`, `upstream.py` | Rota de modelos, tradução da Responses API, acúmulo de tool calls em streaming e chamadas aos provedores |
-| `codex_sync.py` | Sincronização com Codex e DeepSeek Harness |
-| `hermes_auth.py`, `opencode_auth.py` | Autenticação e listas de modelos gratuitos |
-| `mcp_multiagent.py` | Servidor MCP de subagentes |
-| `tester.py` | Teste de modelos individuais |
-| `ui/` | Interface (HTML, CSS e ícones de provedores) |
+```
+app_webview.py          Janela (pywebview), API da interface e modo --proxy
+mcp_multiagent.py       Servidor MCP de subagentes (também distribuído como dado)
+model_template.json     Catálogo base usado ao gerar o catálogo do Codex
+HarnessWorkbench.spec   Receita do PyInstaller
+harness/                Núcleo do aplicativo
+  config_manager.py       Configuração, catálogo e cadeia de fallback
+  codex_sync.py           Sincronização com Codex e DeepSeek Harness
+  proxy_server.py         Servidor HTTP/SSE do proxy
+  routing.py              Escolha da cadeia de modelos
+  translate.py            Responses API para chat completions
+  streaming.py            Acúmulo de tool calls e quadros SSE
+  upstream.py             Endpoints, cabeçalhos e erros dos provedores
+  responses_bridge.py     Tradução de eventos e ferramentas
+  compaction_bridge.py    Compactação de histórico
+  websocket_bridge.py     Transporte WebSocket
+  hermes_auth.py          Autenticação e modelos gratuitos da Nous
+  opencode_auth.py        Autenticação e modelos gratuitos da OpenCode
+  tester.py               Teste individual de modelos
+ui/                     Interface (HTML, CSS, app.js e ícones de provedores)
+assets/                 Ícone do executável
+tests/                  Testes unitários e smoke test da interface
+```
 
 Chaves de API são criptografadas com DPAPI no Windows e ficam fora do repositório.
 

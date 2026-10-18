@@ -12,7 +12,7 @@ import time
 import tomllib
 import urllib.request
 from pathlib import Path
-from config_manager import (
+from harness.config_manager import (
     APP_DIR,
     CODEX_CONFIG,
     load_app_config,
@@ -22,7 +22,7 @@ from config_manager import (
     get_public_model_id,
     format_ctx_label
 )
-from proxy_server import PROXY_VERSION
+from harness.proxy_server import PROXY_VERSION
 
 _lock = threading.RLock()
 KEYS = ('model', 'model_provider', 'model_catalog_json', 'openai_base_url', 'web_search')
@@ -49,7 +49,7 @@ def _resolve_mcp_command() -> tuple[Path, str]:
     persisted_mcp = APP_DIR / "mcp_multiagent.py"
     
     # Extrai o script mcp_multiagent.py para ~/.free-codex-fallback se existir no bundle
-    base_dir = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
+    base_dir = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[1]))
     bundled_mcp = base_dir / "mcp_multiagent.py"
     try:
         if bundled_mcp.exists():
@@ -75,7 +75,7 @@ def _resolve_mcp_command() -> tuple[Path, str]:
         py_console = python_exe.with_name("python.exe")
         if py_console.exists():
             python_exe = py_console
-    return python_exe, str(persisted_mcp if persisted_mcp.exists() else Path(__file__).resolve().parent / "mcp_multiagent.py")
+    return python_exe, str(persisted_mcp if persisted_mcp.exists() else Path(__file__).resolve().parents[1] / "mcp_multiagent.py")
 
 def proxy_health():
     try:
@@ -116,7 +116,7 @@ def restart_proxy_service():
         command = [sys.executable, '--proxy']
     else:
         executable = Path(sys.executable).with_name('pythonw.exe')
-        command = [str(executable if executable.exists() else Path(sys.executable)), str(Path(__file__).with_name('proxy_server.py'))]
+        command = [str(executable if executable.exists() else Path(sys.executable)), str(Path(__file__).resolve().parents[1] / 'app_webview.py'), '--proxy']
     logs = Path.home() / '.free-codex-fallback'
     logs.mkdir(parents=True, exist_ok=True)
     with (logs / 'proxy.log').open('ab') as log:
@@ -136,7 +136,7 @@ def restart_proxy_service():
 
 def build_codex_catalog():
     codex_dir = CODEX_CONFIG.parent
-    bundled = Path(getattr(sys, '_MEIPASS', Path(__file__).parent)) / 'model_template.json'
+    bundled = Path(getattr(sys, '_MEIPASS', Path(__file__).resolve().parents[1])) / 'model_template.json'
     original_models = []
     template = None
 
