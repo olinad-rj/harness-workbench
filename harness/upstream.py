@@ -24,6 +24,10 @@ def provider_key(target_desc: str) -> str:
     return target_desc.split("/", 1)[0]
 
 
+_REASONING_REPLAY_MODELS = ("deepseek", "minimax", "glm", "kimi", "mimo", "step")
+_STRIP_CHAT_FIELDS = ("access_programs", "prompt_cache_key", "service_tier", "safety_identifier", "store", "include", "reasoning")
+
+
 def prepare_request(endpoint: str, api_key: str, payload: dict[str, Any], target_desc: str) -> tuple[dict[str, str], dict[str, Any]]:
     """Monta os cabeçalhos e ajusta o payload conforme o provedor de destino."""
     headers = {
@@ -31,6 +35,15 @@ def prepare_request(endpoint: str, api_key: str, payload: dict[str, Any], target
         "Authorization": f"Bearer {api_key}",
         "User-Agent": "FreeCodexFallback",
     }
+    payload = {k: v for k, v in payload.items() if k not in _STRIP_CHAT_FIELDS}
+    model_lower = str(payload.get("model", "") or target_desc).lower()
+    if any(tag in model_lower for tag in _REASONING_REPLAY_MODELS) and isinstance(payload.get("messages"), list):
+        patched_msgs = []
+        for m in payload["messages"]:
+            if isinstance(m, dict) and m.get("role") == "assistant" and m.get("tool_calls") and not m.get("reasoning_content"):
+                m = {**m, "reasoning_content": " "}
+            patched_msgs.append(m)
+        payload["messages"] = patched_msgs
     if "openrouter" in endpoint:
         headers["HTTP-Referer"] = "https://github.com/danilorij/free-codex-fallback"
         headers["X-Title"] = "Free Codex Fallback"

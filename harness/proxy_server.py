@@ -33,7 +33,7 @@ from typing import Any, Dict, Optional
 
 from harness.config_manager import load_app_config, get_exposed_api_models
 
-PROXY_VERSION = "1.0.0"
+PROXY_VERSION = "1.0.1"
 
 
 class ThreadingHTTPServer(socketserver.ThreadingMixIn, HTTPServer):
@@ -44,6 +44,27 @@ class ThreadingHTTPServer(socketserver.ThreadingMixIn, HTTPServer):
         if hasattr(socket, 'SO_EXCLUSIVEADDRUSE'):
             self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
         super().server_bind()
+
+_STATE_LOCK = threading.Lock()
+_RESPONSE_STATE_CACHE: Dict[str, list[Any]] = {}
+
+
+def _save_response_state(resp_id: Optional[str], items: list[Any]) -> None:
+    if not resp_id:
+        return
+    with _STATE_LOCK:
+        if len(_RESPONSE_STATE_CACHE) >= 256:
+            _RESPONSE_STATE_CACHE.pop(next(iter(_RESPONSE_STATE_CACHE)), None)
+        _RESPONSE_STATE_CACHE[resp_id] = list(items)
+
+
+def _get_response_state(resp_id: Optional[str]) -> Optional[list[Any]]:
+    if not resp_id:
+        return None
+    with _STATE_LOCK:
+        items = _RESPONSE_STATE_CACHE.get(resp_id)
+        return list(items) if items is not None else None
+
 
 class ProxyRequestHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
@@ -94,7 +115,7 @@ class ProxyRequestHandler(BaseHTTPRequestHandler):
         self._stream_started = False
         self._last_failover_err = 'Nenhum modelo disponivel'
         self._failed_providers = set()
-        self._request_deadline = time.monotonic() + 90
+        self._request_deadline = time.monotonic() + 300
         self.path = urlsplit(self.path).path
         try:
             content_len = int(self.headers.get('Content-Length', 0))
@@ -153,8 +174,15 @@ class ProxyRequestHandler(BaseHTTPRequestHandler):
                 self._send_json_error(400, str(exc))
             return
         if payload.get('previous_response_id'):
-            self._send_json_error(400, 'Proxy stateless: envie o historico completo em input')
-            return
+            prev_items = _get_response_state(payload.get('previous_response_id'))
+            if prev_items is not None:
+                payload = dict(payload)
+                payload.pop('previous_response_id', None)
+                curr_in = [{'role': 'user', 'content': raw_input}] if isinstance(raw_input, str) else (list(raw_input) if isinstance(raw_input, list) else [])
+                payload['input'] = prev_items + curr_in
+            else:
+                self._send_json_error(400, 'Proxy stateless: envie o historico completo em input')
+                return
         # 1. Rota Responses API (/v1/responses ou /v1/responses/compact)
         if self.path in ("/v1/responses", "/responses"):
             try:
@@ -344,6 +372,8 @@ class ProxyRequestHandler(BaseHTTPRequestHandler):
                     tc = payload['tool_choice']
                     chat_payload['tool_choice'] = {'type': 'function', 'function': {'name': tc['name']}} if isinstance(tc, dict) else tc
             chat_payload['_custom_tools'] = custom
+            raw_in = payload.get('input', [])
+            chat_payload['_raw_input'] = [{'role': 'user', 'content': raw_in}] if isinstance(raw_in, str) else (list(raw_in) if isinstance(raw_in, list) else [])
             if "temperature" in payload:
                 chat_payload["temperature"] = payload["temperature"]
             max_out = payload.get("max_tokens") or payload.get("max_output_tokens")
@@ -374,7 +404,7 @@ class ProxyRequestHandler(BaseHTTPRequestHandler):
         req = urllib.request.Request(endpoint, data=data_bytes, headers=headers, method="POST")
 
         try:
-            resp = urllib.request.urlopen(req, timeout=min(45, max(1, self._request_deadline - time.monotonic())))
+            resp = urllib.request.urlopen(req, timeout=min(120, max(5, self._request_deadline - time.monotonic())))
             if resp.status != 200:
                 self._last_failover_err = f"{target_desc} retornou HTTP {resp.status}"
                 return False
@@ -547,17 +577,24 @@ class ProxyRequestHandler(BaseHTTPRequestHandler):
                 return True
             else:
                 body = resp.read()
-                if tool_schemas:
-                    try:
-                        parsed_body = json.loads(body.decode("utf-8"))
-                        for ch in parsed_body.get("choices") or []:
-                            for tc in (ch.get("message") or {}).get("tool_calls") or []:
+                try:
+                    parsed_body = json.loads(body.decode("utf-8"))
+                    changed_body = False
+                    for ch in parsed_body.get("choices") or []:
+                        msg = ch.get("message") or {}
+                        if not msg.get("content") and isinstance(msg.get("reasoning_content"), str) and msg["reasoning_content"].strip() and not msg.get("tool_calls"):
+                            msg["content"] = msg["reasoning_content"].strip()
+                            changed_body = True
+                        if tool_schemas:
+                            for tc in msg.get("tool_calls") or []:
                                 fn = tc.get("function") or {}
                                 if fn.get("arguments"):
                                     fn["arguments"] = normalize_tool_arguments(fn["arguments"], tool_schemas.get(fn.get("name")))
+                                    changed_body = True
+                    if changed_body:
                         body = json.dumps(parsed_body, ensure_ascii=False).encode("utf-8")
-                    except Exception:
-                        pass
+                except Exception:
+                    pass
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(body)))
@@ -600,6 +637,7 @@ class ProxyRequestHandler(BaseHTTPRequestHandler):
 
     def _forward_responses_bridge(self, endpoint, api_key, chat_payload, requested_model, is_stream, target_desc):
         custom = chat_payload.pop('_custom_tools', [])
+        raw_input_items = chat_payload.pop('_raw_input', [])
         headers, chat_payload = prepare_request(endpoint, api_key, chat_payload, target_desc)
         is_opencode = "opencode" in endpoint or target_desc.startswith("opencode/")
         request = urllib.request.Request(endpoint, data=json.dumps(chat_payload).encode(), headers=headers)
@@ -612,26 +650,43 @@ class ProxyRequestHandler(BaseHTTPRequestHandler):
             self.wfile.write(f'event: {name}\ndata: {json.dumps(event)}\n\n'.encode())
             self.wfile.flush()
         try:
-            upstream = urllib.request.urlopen(request, timeout=min(45, max(1, self._request_deadline - time.monotonic())))
+            upstream = urllib.request.urlopen(request, timeout=min(120, max(5, self._request_deadline - time.monotonic())))
             bridge = ResponseBridge(requested_model, custom)
             if is_stream:
                 chunks = iter(stream_chunks(upstream))
-                # Failover remains possible until meaningful output starts.
+                # Failover remains possible until meaningful output or active thinking starts.
                 pending = []
+                wait_start = time.monotonic()
                 while not bridge.items:
-                    chunk = next(chunks)
+                    try:
+                        chunk = next(chunks)
+                    except StopIteration:
+                        if bridge.has_activity:
+                            break
+                        raise
                     pending.extend(bridge.consume(chunk))
+                    if bridge.has_activity and (time.monotonic() - wait_start) >= 1.5:
+                        break
                 self.send_response(200)
                 self.send_header('Content-Type', 'text/event-stream')
                 self.send_header('Cache-Control', 'no-cache')
                 self.send_header('Connection', 'close')
                 self.end_headers()
                 self._stream_started = True
+                last_emit = time.monotonic()
                 for name, data in bridge.initial() + pending:
                     emit(name, data)
+                    last_emit = time.monotonic()
                 for chunk in chunks:
-                    for name, data in bridge.consume(chunk):
-                        emit(name, data)
+                    evs = bridge.consume(chunk)
+                    if evs:
+                        for name, data in evs:
+                            emit(name, data)
+                        last_emit = time.monotonic()
+                    elif (time.monotonic() - last_emit) >= 2.0:
+                        self.wfile.write(b'event: response.heartbeat\ndata: {"type":"response.heartbeat"}\n\n')
+                        self.wfile.flush()
+                        last_emit = time.monotonic()
                 for name, data in bridge.complete():
                     emit(name, data)
                 self.close_connection = True
@@ -657,6 +712,7 @@ class ProxyRequestHandler(BaseHTTPRequestHandler):
                 self.send_header('Content-Length', str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
+            _save_response_state(bridge.response.get('id'), raw_input_items + list(bridge.response.get('output', [])))
             try:
                 from harness.config_manager import record_token_usage
                 u = getattr(bridge, "usage", None) or {}

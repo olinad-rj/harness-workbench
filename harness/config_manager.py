@@ -21,16 +21,17 @@ CODEX_CONFIG = Path.home() / ".codex" / "config.toml"
 # Catálogo completo e padronizado de modelos Free disponíveis por provedor
 AVAILABLE_MODELS = {
     "nvidia": [
+        {"id": "nvidia/nemotron-3.5-super-vl-120b-a12b", "name": "Nemotron 3.5 Super VL 120B (1M)", "ctx": 1048576, "max_out": 32768, "tier": 1},
         {"id": "nvidia/nemotron-3-ultra-550b-a55b", "name": "Nemotron 3 Ultra 550B (1M)", "ctx": 1000000, "max_out": 32768, "tier": 1},
         {"id": "nvidia/nemotron-3-super-120b-a12b", "name": "Nemotron 3 Super 120B (1M)", "ctx": 1000000, "max_out": 32768, "tier": 2},
-        {"id": "poolside/laguna-xs-2.1", "name": "Poolside Laguna XS 2.1 (131k)", "ctx": 131072, "max_out": 32768, "tier": 3}
+        {"id": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning", "name": "Nemotron 3 Nano Omni 30B (256k)", "ctx": 256000, "max_out": 32768, "tier": 3}
     ],
     "openrouter": [
-        {"id": "cohere/north-mini-code:free", "name": "Cohere North Mini Code (256k)", "ctx": 256000, "max_out": 32768, "tier": 1},
-        {"id": "nvidia/nemotron-3-super-120b-a12b:free", "name": "Nemotron 3 Super 120B (262k)", "ctx": 262144, "max_out": 32768, "tier": 1},
-        {"id": "nvidia/nemotron-3-ultra-550b-a55b:free", "name": "Nemotron 3 Ultra 550B (1M)", "ctx": 1000000, "max_out": 32768, "tier": 2},
-        {"id": "nvidia/nemotron-3.5-lightning:free", "name": "Nemotron 3.5 Lightning (131k)", "ctx": 131072, "max_out": 32768, "tier": 2},
-        {"id": "poolside/laguna-s-2.1:free", "name": "Poolside Laguna S 2.1 (262k)", "ctx": 262144, "max_out": 32768, "tier": 3}
+        {"id": "nvidia/nemotron-3-ultra-550b-a55b:free", "name": "Nemotron 3 Ultra (1M)", "ctx": 1000000, "max_out": 65536, "tier": 1},
+        {"id": "minimax/minimax-m3.1-flash:free", "name": "MiniMax M3.1 Flash (1M)", "ctx": 1000000, "max_out": 524288, "tier": 2},
+        {"id": "cohere/north-mini-code:free", "name": "Cohere North Mini Code (256k)", "ctx": 256000, "max_out": 64000, "tier": 1},
+        {"id": "nvidia/nemotron-3.5-super-vl:free", "name": "Nemotron 3.5 Super VL (1M)", "ctx": 1000000, "max_out": 131072, "tier": 2},
+        {"id": "thinkingmachines/inkling:free", "name": "Thinking Machines Inkling (1M)", "ctx": 1048576, "max_out": 262144, "tier": 2}
     ],
     "hermes": [
         {"id": "meituan/longcat-2.5-preview:free", "name": "Hermes LongCat 2.5 (1M)", "ctx": 1048576, "max_out": 32768, "tier": 1},
@@ -69,16 +70,17 @@ def apply_manual_models(cfg: dict[str, Any]) -> None:
 
 DEFAULT_SELECTED_MODELS = {
     "nvidia": [
+        "nvidia/nemotron-3.5-super-vl-120b-a12b",
         "nvidia/nemotron-3-ultra-550b-a55b",
         "nvidia/nemotron-3-super-120b-a12b",
-        "poolside/laguna-xs-2.1"
+        "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning"
     ],
     "openrouter": [
-        "cohere/north-mini-code:free",
-        "nvidia/nemotron-3-super-120b-a12b:free",
         "nvidia/nemotron-3-ultra-550b-a55b:free",
-        "nvidia/nemotron-3.5-lightning:free",
-        "poolside/laguna-s-2.1:free"
+        "minimax/minimax-m3.1-flash:free",
+        "cohere/north-mini-code:free",
+        "nvidia/nemotron-3.5-super-vl:free",
+        "thinkingmachines/inkling:free"
     ],
     "hermes": [
         "meituan/longcat-2.5-preview:free",

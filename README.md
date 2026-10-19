@@ -1,8 +1,30 @@
 # Harness Workbench
 
-Versão 1.0.0.
+Versão 1.0.1.
 
 Proxy local de failover entre provedores gratuitos (NVIDIA NIM, OpenRouter, Nous Hermes, OpenCode Zen), com interface desktop em pywebview.
+
+### Novidades e Correções da Versão 1.0.1
+
+- **`harness/`**:
+  - `codex_sync.py`: Adicionada função `ensure_dsh_local_credential()` para injetar automaticamente a credencial `LOCAL_API_KEY: "free-fallback-local"` em `~/.dsh/.credentials.yaml` e variável de ambiente de processo, sanando a falha `llm-pi-ai: no credential for provider route "local"` no DeepSeek Harness. Priorização do interpretador Python ativo no ambiente e aumento dos timeouts de inicialização e execução do MCP para 120s e 300s.
+  - `proxy_server.py`: Suporte a heartbeat periódico SSE (`response.heartbeat`) para evitar encerramento prematuro da conexão por inatividade no Codex (`WinError 10054`). Implementação de cache de estado para `previous_response_id` no endpoint `/v1/responses`, deadline ampliado para 300s e timeout de provedores para 120s. Atualização de `PROXY_VERSION` para `1.0.1`.
+  - `responses_bridge.py`: Suporte nativo a subagentes e ferramentas do Codex (`tool_search`, `additional_tools`, `collaboration`). Resolução de aliases de ferramentas MCP (chamadas diretas ou prefixadas por `fcf-multiagent__`). Coerção e normalização de parâmetros em ferramentas customizadas (como chaves de patch e delimitadores) e fallback de texto caso a resposta contenha apenas raciocínio (`reasoning`).
+  - `translate.py`: Fusão de comentários prévios do assistente com blocos de ferramentas em uma única mensagem, evitando rejeição HTTP 400 por mensagens consecutivas de assistente no Codex. Tratamento de mensagens do tipo `agent_message` (subagentes) e saneamento de chamadas órfãs.
+  - `upstream.py`: Sanitização de campos internos da OpenAI e injeção de `reasoning_content` em chamadas com ferramentas para provedores com validação estrita.
+  - `config_manager.py`: Preservação e integridade das opções de multi-agentes e prioridade de fallbacks.
+
+- **`mcp_multiagent.py`**:
+  - Limpeza automática de tags `<think>` e blocos de pensamento de subagentes.
+  - Fallback gracioso para respostas puramente de raciocínio.
+  - Coerção e tolerância a argumentos serializados como string JSON e aliases de parâmetros.
+  - Timeout por subagente aumentado para 240s e versão do servidor MCP atualizada para `1.0.1`.
+
+- **`ui/`**:
+  - `index.html`: Indicador de versão atualizado para `v1.0.1`.
+
+- **`tests/`**:
+  - Inclusão dos conjuntos de testes `DshCredentialsTests` e `CodexSubagentAndBridgeTests` validando credenciais do DeepSeek Harness, subagentes do Codex, fusão de mensagens e tolerância a esquemas de ferramentas (67 testes automatizados).
 
 O proxy escuta em `127.0.0.1:10100` e expõe `/v1/responses`, `/v1/chat/completions`, `/v1/models` e `/healthz`. O Codex e o DeepSeek Harness apontam para ele.
 

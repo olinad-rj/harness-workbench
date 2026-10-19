@@ -63,6 +63,16 @@ SPECIALISTS = {
 }
 ALL_ROLES = sorted(SPECIALISTS) + ["coder", "reasoner", "planner", "fast", "nvidia", "openrouter", "hermes", "opencode", "auto"]
 
+import re
+
+
+def _strip_thoughts(text: str) -> str:
+    if not text:
+        return ""
+    cleaned = re.sub(r"(?is)<think(?:ing)?>.*?</think(?:ing)?>|<thought>.*?</thought>", "", text).strip()
+    return cleaned or text.strip()
+
+
 def call_single_provider(model_id: str, role_name: str, task: str) -> str:
     persona = SPECIALISTS[role_name.lower()][0] if role_name.lower() in SPECIALISTS else (
         "Focus exclusively on completing the given subtask with high technical precision, "
@@ -85,9 +95,11 @@ def call_single_provider(model_id: str, role_name: str, task: str) -> str:
         data=data,
         headers={"Content-Type": "application/json", "Authorization": "Bearer local"}
     )
-    with urllib.request.urlopen(req, timeout=120) as resp:
+    with urllib.request.urlopen(req, timeout=240) as resp:
         res_data = json.loads(resp.read().decode("utf-8"))
-        return res_data["choices"][0]["message"]["content"]
+        msg = (res_data.get("choices") or [{}])[0].get("message") or {}
+        raw_text = msg.get("content") or msg.get("reasoning_content") or ""
+        return _strip_thoughts(str(raw_text))
 
 def query_subagent_with_failover(role: str, task: str, preferred_provider: str | None = None, explicit_model: str | None = None) -> tuple[str, str]:
     """
@@ -126,8 +138,13 @@ def query_subagent_with_failover(role: str, task: str, preferred_provider: str |
 
     return "FAIL", f"[Todos os provedores falharam para o subagente {role}. Ultimo erro: {last_error}]"
 
-def execute_parallel(tasks: list[dict[str, str]]) -> str:
-    if not tasks:
+def execute_parallel(tasks: list[dict[str, str]] | str) -> str:
+    if isinstance(tasks, str):
+        try:
+            tasks = json.loads(tasks)
+        except Exception:
+            tasks = [{"role": "auto", "task": tasks}]
+    if not tasks or not isinstance(tasks, list):
         return "Nenhuma tarefa informada para os subagentes."
 
     results = {}
@@ -135,8 +152,13 @@ def execute_parallel(tasks: list[dict[str, str]]) -> str:
 
     # Equilibra as tarefas distribuindo-as em round-robin entre NVIDIA, OpenRouter, Nous Hermes e OpenCode
     for idx, t in enumerate(tasks):
-        explicit_role = t.get("role") or t.get("provider") or "auto"
+        if isinstance(t, str):
+            t = {"role": "auto", "task": t}
+        if not isinstance(t, dict):
+            continue
+        explicit_role = str(t.get("role") or t.get("provider") or "auto")
         explicit_model = t.get("model")
+        task_text = str(t.get("task") or t.get("prompt") or t.get("query") or t.get("input") or "")
         if explicit_role in ("auto", "balanced", ""):
             prov_key, prov_model, _ = BALANCED_PROVIDERS[idx % len(BALANCED_PROVIDERS)]
             preferred = prov_key
@@ -149,9 +171,12 @@ def execute_parallel(tasks: list[dict[str, str]]) -> str:
             preferred = prov_key
             effective_role = explicit_role
 
-        assigned_tasks.append((idx, effective_role, t.get("task", ""), preferred, explicit_model))
+        assigned_tasks.append((idx, effective_role, task_text, preferred, explicit_model))
 
-    with ThreadPoolExecutor(max_workers=min(len(tasks), 9)) as executor:
+    if not assigned_tasks:
+        return "Nenhuma tarefa valida informada para os subagentes."
+
+    with ThreadPoolExecutor(max_workers=min(len(assigned_tasks), 9)) as executor:
         future_map = {
             executor.submit(query_subagent_with_failover, role, task, preferred, explicit_model): (idx, role, preferred)
             for idx, role, task, preferred, explicit_model in assigned_tasks
@@ -183,7 +208,7 @@ def handle_request(req: dict) -> dict | None:
                 "capabilities": {"tools": {}},
                 "serverInfo": {
                     "name": "fcf-multiagent",
-                    "version": "1.0.0"
+                    "version": "1.0.1"
                 }
             }
         }
@@ -284,10 +309,17 @@ def handle_request(req: dict) -> dict | None:
         params = req.get("params", {})
         tool_name = params.get("name")
         args = params.get("arguments", {})
+        if isinstance(args, str):
+            try:
+                args = json.loads(args)
+            except Exception:
+                args = {"task": args}
+        if not isinstance(args, dict):
+            args = {}
         if tool_name == "fcf_call_subagent":
-            role = args.get("role", "auto")
+            role = str(args.get("role") or args.get("provider") or "auto")
             model = args.get("model")
-            task = args.get("task", "")
+            task = str(args.get("task") or args.get("prompt") or args.get("query") or args.get("input") or "")
             if not task.strip():
                 raise ValueError("'task' vazio")
             prov_tag, ans = query_subagent_with_failover(role, task, explicit_model=model)
@@ -297,7 +329,7 @@ def handle_request(req: dict) -> dict | None:
                 "result": {"content": [{"type": "text", "text": f"[{prov_tag}]\n{ans}"}]}
             }
         elif tool_name == "fcf_parallel_subagents":
-            tasks = args.get("tasks", [])
+            tasks = args.get("tasks") or args.get("subtasks") or []
             ans = execute_parallel(tasks)
             return {
                 "jsonrpc": "2.0",

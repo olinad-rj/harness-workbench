@@ -57,25 +57,30 @@ def _resolve_mcp_command() -> tuple[Path, str]:
     except Exception:
         pass
 
-    py_cand = shutil.which("python")
-    if py_cand and "WindowsApps" not in py_cand and persisted_mcp.exists():
-        return Path(py_cand).resolve(), str(persisted_mcp)
+    python_exe = Path(sys.executable).resolve()
+    script_target = str(persisted_mcp if persisted_mcp.exists() else Path(__file__).resolve().parents[1] / "mcp_multiagent.py")
+    if not getattr(sys, "frozen", False):
+        if python_exe.name.lower() == "pythonw.exe":
+            py_console = python_exe.with_name("python.exe")
+            if py_console.exists():
+                python_exe = py_console
+        if python_exe.exists():
+            return python_exe, script_target
 
     local_py = Path.home() / "AppData" / "Local" / "Programs" / "Python"
     if local_py.exists() and persisted_mcp.exists():
-        for py_dir in local_py.glob("Python*"):
+        for py_dir in sorted(local_py.glob("Python*"), reverse=True):
             cand = py_dir / "python.exe"
             if cand.exists():
                 return cand.resolve(), str(persisted_mcp)
 
-    python_exe = Path(sys.executable).resolve()
+    py_cand = shutil.which("python")
+    if py_cand and "WindowsApps" not in py_cand and persisted_mcp.exists():
+        return Path(py_cand).resolve(), str(persisted_mcp)
+
     if getattr(sys, "frozen", False):
         return python_exe, "--mcp"
-    if python_exe.name.lower() == "pythonw.exe":
-        py_console = python_exe.with_name("python.exe")
-        if py_console.exists():
-            python_exe = py_console
-    return python_exe, str(persisted_mcp if persisted_mcp.exists() else Path(__file__).resolve().parents[1] / "mcp_multiagent.py")
+    return python_exe, script_target
 
 def proxy_health():
     try:
@@ -275,7 +280,7 @@ def sync_native_codex():
             if multi_enabled:
                 py_cmd = json.dumps(str(python_exe))
                 py_arg = json.dumps(str(mcp_script))
-                mcp_block = f"\n\n{BEGIN}\n[mcp_servers.fcf_multiagent]\ncommand = {py_cmd}\nargs = [{py_arg}]\ntype = \"stdio\"\n{END}\n"
+                mcp_block = f"\n\n{BEGIN}\n[mcp_servers.fcf_multiagent]\ncommand = {py_cmd}\nargs = [{py_arg}]\ntype = \"stdio\"\nstartup_timeout_sec = 120\ntool_timeout_sec = 300\n{END}\n"
                 cleaned_content = cleaned_content.rstrip() + mcp_block
 
             updated = set_root(cleaned_content, values)
@@ -325,6 +330,42 @@ def restore_native_codex():
         except Exception as exc:
             return False, f'Falha na restauracao: {exc}'
 
+def ensure_dsh_local_credential(dsh_dir: Path) -> None:
+    """Garante que a chave LOCAL_API_KEY esteja presente no cofre do DSH e ambiente para o llm-pi-ai."""
+    os.environ["LOCAL_API_KEY"] = "free-fallback-local"
+    if sys.platform == "win32":
+        try:
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Environment", 0, winreg.KEY_READ | winreg.KEY_SET_VALUE) as env_key:
+                try:
+                    winreg.QueryValueEx(env_key, "LOCAL_API_KEY")
+                except FileNotFoundError:
+                    winreg.SetValueEx(env_key, "LOCAL_API_KEY", 0, winreg.REG_SZ, "free-fallback-local")
+        except Exception:
+            pass
+
+    try:
+        creds_file = dsh_dir / ".credentials.yaml"
+        if not creds_file.exists():
+            atomic_write(creds_file, "version: 1\nrefs:\n  LOCAL_API_KEY: \"free-fallback-local\"\n")
+            return
+
+        c_text = creds_file.read_text(encoding="utf-8")
+        if "LOCAL_API_KEY" in c_text:
+            return
+
+        if re.search(r'^refs:\s*\{\}\s*$', c_text, flags=re.M):
+            c_text = re.sub(r'^refs:\s*\{\}\s*$', 'refs:\n  LOCAL_API_KEY: "free-fallback-local"', c_text, count=1, flags=re.M)
+        elif re.search(r'^refs:\s*$', c_text, flags=re.M):
+            c_text = re.sub(r'^(refs:\s*)$', r'\1\n  LOCAL_API_KEY: "free-fallback-local"', c_text, count=1, flags=re.M)
+        else:
+            c_text = c_text.rstrip() + "\nrefs:\n  LOCAL_API_KEY: \"free-fallback-local\"\n"
+
+        atomic_write(creds_file, c_text)
+    except Exception:
+        pass
+
+
 def sync_deepseek_harness():
     """
     Sincroniza automaticamente os fallbacks (sem duplicatas fcf-*), todos os modelos puros
@@ -339,6 +380,7 @@ def sync_deepseek_harness():
     dsh_dir = Path.home() / ".dsh"
     # Auto-cria a pasta .dsh e perfis caso seja primeira execução ou nova máquina
     dsh_dir.mkdir(parents=True, exist_ok=True)
+    ensure_dsh_local_credential(dsh_dir)
 
     python_exe, mcp_script = _resolve_mcp_command()
     cfg = load_app_config()

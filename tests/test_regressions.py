@@ -1,4 +1,5 @@
 import json
+import os
 import sys
 import tempfile
 import threading
@@ -593,7 +594,7 @@ class ConfigTests(unittest.TestCase):
         # Pure provider-prefixed models present with accurate context windows
         by_id = {m["id"]: m for m in exposed}
         self.assertEqual(by_id["nvidia/nemotron-3-ultra-550b-a55b"]["context_window"], 1000000)
-        self.assertEqual(by_id["nvidia/poolside/laguna-xs-2.1"]["context_window"], 131072)
+        self.assertEqual(by_id["nvidia/nemotron-3-nano-omni-30b-a3b-reasoning"]["context_window"], 256000)
         self.assertEqual(by_id["openrouter/cohere/north-mini-code:free"]["context_window"], 256000)
         self.assertEqual(by_id["hermes/meituan/longcat-2.5-preview:free"]["context_window"], 1048576)
         self.assertEqual(by_id["opencode/big-pickle"]["context_window"], 200000)
@@ -773,7 +774,111 @@ class ProxyIdentityTests(unittest.TestCase):
             self.assertFalse(sync._is_fcf_process(1234))
 
 
+class DshCredentialsTests(unittest.TestCase):
+    def test_creates_credentials_file_when_missing(self):
+        with tempfile.TemporaryDirectory() as td:
+            dsh = Path(td)
+            sync.ensure_dsh_local_credential(dsh)
+            creds = (dsh / ".credentials.yaml").read_text(encoding="utf-8")
+            self.assertIn("LOCAL_API_KEY", creds)
+            self.assertEqual(os.environ.get("LOCAL_API_KEY"), "free-fallback-local")
+
+    def test_adds_key_when_refs_exists_without_key(self):
+        with tempfile.TemporaryDirectory() as td:
+            dsh = Path(td)
+            creds_file = dsh / ".credentials.yaml"
+            creds_file.write_text("version: 1\nrefs:\n", encoding="utf-8")
+            sync.ensure_dsh_local_credential(dsh)
+            creds = creds_file.read_text(encoding="utf-8")
+            self.assertIn("LOCAL_API_KEY: \"free-fallback-local\"", creds)
+
+    def test_preserves_existing_key(self):
+        with tempfile.TemporaryDirectory() as td:
+            dsh = Path(td)
+            creds_file = dsh / ".credentials.yaml"
+            creds_file.write_text("version: 1\nrefs:\n  LOCAL_API_KEY: \"123\"\n", encoding="utf-8")
+            sync.ensure_dsh_local_credential(dsh)
+            creds = creds_file.read_text(encoding="utf-8")
+            self.assertIn('LOCAL_API_KEY: "123"', creds)
+            self.assertNotIn('free-fallback-local', creds)
+
+
+class CodexSubagentAndBridgeTests(unittest.TestCase):
+    def test_assistant_text_and_tool_call_merge_into_single_message(self):
+        messages = proxy.parse_responses_to_chat_messages({'input': [
+            {'type': 'message', 'role': 'user', 'content': 'analise isso'},
+            {'type': 'message', 'role': 'assistant', 'content': [{'type': 'output_text', 'text': 'Vou chamar os subagentes.'}]},
+            {'type': 'function_call', 'call_id': 'c1', 'name': 'fcf_call_subagent', 'namespace': 'mcp__fcf_multiagent', 'arguments': '{"role":"quick","task":"x"}'},
+            {'type': 'function_call_output', 'call_id': 'c1', 'output': 'ok'},
+        ]})
+        roles = [m['role'] for m in messages]
+        self.assertEqual(roles, ['user', 'assistant', 'tool'])
+        self.assertEqual(messages[1]['content'], 'Vou chamar os subagentes.')
+        self.assertEqual(len(messages[1]['tool_calls']), 1)
+
+    def test_collaboration_subagent_and_mcp_bare_alias_resolution(self):
+        from harness.responses_bridge import translate_tools
+        payload = {
+            'tools': [
+                {'type': 'tool_search', 'execution': 'client'},
+                {'type': 'namespace', 'name': 'collaboration', 'tools': [
+                    {'type': 'function', 'name': 'spawn_agent', 'parameters': {'type': 'object', 'properties': {'message': {'type': 'string', 'encrypted': True}}}}
+                ]},
+            ],
+            'input': [
+                {'type': 'tool_search_output', 'call_id': 'ts_1', 'tools': [
+                    {'type': 'namespace', 'name': 'mcp__fcf_multiagent', 'tools': [
+                        {'type': 'function', 'name': 'fcf_parallel_subagents', 'parameters': {'type': 'object', 'properties': {'tasks': {'type': 'array'}}}}
+                    ]}
+                ]}
+            ]
+        }
+        tools, mapping = translate_tools(payload)
+        by_name = {t['function']['name']: t['function'] for t in tools}
+        # encrypted: True stripped from collaboration schema
+        self.assertNotIn('encrypted', json.dumps(by_name['collaboration__spawn_agent']))
+        # tool_search_output promoted into tools
+        self.assertIn('mcp__fcf_multiagent__fcf_parallel_subagents', by_name)
+
+        # Bare tool call name resolves back to namespace and normalizes stringified array
+        b = ResponseBridge('super/fallback', mapping)
+        b.consume({'choices': [{'delta': {'tool_calls': [
+            {'index': 0, 'id': 'call_sub', 'function': {'name': 'spawn_agent', 'arguments': '{"message":"hi"}'}},
+            {'index': 1, 'id': 'call_mcp', 'function': {'name': 'fcf_parallel_subagents', 'arguments': '{"tasks":"[{\\"task\\":\\"a\\"}]"}'}}
+        ]}, 'finish_reason': 'tool_calls'}]})
+        b.complete()
+        self.assertEqual(b.items[0]['namespace'], 'collaboration')
+        self.assertEqual(b.items[0]['encrypted_function_args'], [])
+        self.assertEqual(b.items[1]['namespace'], 'mcp__fcf_multiagent')
+        self.assertEqual(json.loads(b.items[1]['arguments']), {'tasks': [{'task': 'a'}]})
+
+    def test_agent_message_and_dangling_tool_calls_repaired(self):
+        messages = proxy.parse_responses_to_chat_messages({'input': [
+            {'type': 'function_call', 'call_id': 'dangling_1', 'name': 'exec_command', 'arguments': '{}'},
+            {'type': 'agent_message', 'content': [{'type': 'input_text', 'text': 'Subagent report'}, {'type': 'encrypted_content', 'encrypted_content': 'gAAAA...'}]},
+        ]})
+        self.assertEqual([m['role'] for m in messages], ['assistant', 'tool', 'user'])
+        self.assertEqual(messages[1]['tool_call_id'], 'dangling_1')
+        self.assertEqual(messages[2]['content'], 'Subagent report')
+
+    def test_custom_tool_patch_key_and_delimiters_normalized(self):
+        b = ResponseBridge('super/fallback', ('apply_patch',))
+        b.consume({'choices': [{'delta': {'tool_calls': [
+            {'index': 0, 'id': 'c1', 'function': {'name': 'apply_patch', 'arguments': json.dumps({'patch': '*** Begin Patch ***\n*** End Patch ***'})}}
+        ]}, 'finish_reason': 'tool_calls'}]})
+        b.complete()
+        self.assertEqual(b.items[0]['input'], '*** Begin Patch\n*** End Patch')
+
+    def test_reasoning_only_response_falls_back_cleanly(self):
+        b = ResponseBridge('super/fallback')
+        b.consume({'choices': [{'delta': {'reasoning_content': 'Resposta gerada apenas no canal de raciocinio'}, 'finish_reason': 'stop'}]})
+        events = b.complete()
+        self.assertEqual(events[-1][0], 'response.completed')
+        self.assertEqual(b.items[0]['content'][0]['text'], 'Resposta gerada apenas no canal de raciocinio')
+
+
 if __name__ == '__main__':
     unittest.main()
+
 
 

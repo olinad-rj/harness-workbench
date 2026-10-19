@@ -1,5 +1,6 @@
 __pycache__/
 *.pyc
 build/
-dist/
+dist/*
+!dist/*.exe
 *.spec.bak

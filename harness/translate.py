@@ -2,11 +2,36 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import uuid
 from typing import Any
 
 from harness.compaction_bridge import expand_input
+
+
+def _shorten_wire_name(name: str) -> str:
+    if len(name) > 64:
+        return name[:56] + "_" + hashlib.sha256(name.encode("utf-8")).hexdigest()[:7]
+    return name
+
+
+def _extract_text_parts(content: Any, reject_media: bool = True) -> str:
+    if isinstance(content, list):
+        text_accum = []
+        for part in content:
+            if isinstance(part, dict):
+                p_type = part.get("type", "")
+                if p_type in ("input_text", "text", "output_text"):
+                    text_accum.append(part.get("text", ""))
+                elif p_type == "encrypted_content":
+                    continue
+                elif p_type in ("input_image", "input_file") and reject_media:
+                    raise ValueError("Este fallback aceita somente texto; imagem/arquivo nao pode ser descartado silenciosamente")
+            elif isinstance(part, str):
+                text_accum.append(part)
+        return "\n".join(text_accum)
+    return str(content) if content is not None else ""
 
 
 def parse_responses_to_chat_messages(payload: dict[str, Any]) -> list[dict[str, Any]]:
@@ -35,40 +60,68 @@ def parse_responses_to_chat_messages(payload: dict[str, Any]) -> list[dict[str, 
             continue
 
         item_type = item.get("type", "message")
+        if item_type in ("reasoning", "additional_tools"):
+            continue
+
         if item_type == "message":
             role = item.get("role", "user")
-            content = item.get("content", "")
-            if isinstance(content, list):
-                text_accum = []
-                for part in content:
-                    if isinstance(part, dict):
-                        p_type = part.get("type", "")
-                        if p_type in ("input_text", "text", "output_text"):
-                            text_accum.append(part.get("text", ""))
-                        elif p_type in ('input_image', 'input_file'):
-                            raise ValueError('Este fallback aceita somente texto; imagem/arquivo nao pode ser descartado silenciosamente')
-                    elif isinstance(part, str):
-                        text_accum.append(part)
-                content_str = "\n".join(text_accum)
-            else:
-                content_str = str(content)
+            content_str = _extract_text_parts(item.get("content", ""), reject_media=True)
             messages.append({"role": "system" if role == "developer" else role, "content": content_str})
 
-        elif item_type in ("function_call", "custom_tool_call"):
-            if item_type == "custom_tool_call":
-                item = {**item, "arguments": json.dumps({"input": item.get("input", "")})}
+        elif item_type == "agent_message":
+            content_str = _extract_text_parts(item.get("content", ""), reject_media=False)
+            if content_str.strip():
+                messages.append({"role": "user", "content": content_str})
+
+        elif item_type == "tool_search_call":
             call_id = item.get("call_id") or f"call_{uuid.uuid4().hex[:12]}"
-            name = item.get("name", "")
-            if item.get('namespace'):
-                name = item['namespace'] + '__' + name
-            args = item.get("arguments", "{}")
+            args = item.get("arguments", {})
+            args_str = args if isinstance(args, str) else json.dumps(args)
             messages.append({
                 "role": "assistant",
                 "content": None,
                 "tool_calls": [{
                     "id": call_id,
                     "type": "function",
-                    "function": {"name": name, "arguments": args if isinstance(args, str) else json.dumps(args)}
+                    "function": {"name": "tool_search", "arguments": args_str or "{}"}
+                }]
+            })
+
+        elif item_type == "tool_search_output":
+            call_id = item.get("call_id", "")
+            loaded = []
+            for t in (item.get("tools") or []):
+                if isinstance(t, dict):
+                    if t.get("type") == "namespace":
+                        ns = t.get("name", "")
+                        for sub in (t.get("tools") or []):
+                            if isinstance(sub, dict) and sub.get("name"):
+                                loaded.append(_shorten_wire_name(f"{ns}__{sub['name']}" if ns else sub["name"]))
+                    elif t.get("name"):
+                        loaded.append(_shorten_wire_name(t["name"]))
+            out_text = f"Tool search loaded tools: {', '.join(loaded)}" if loaded else "Tool search completed."
+            if call_id:
+                messages.append({"role": "tool", "tool_call_id": call_id, "content": out_text})
+            else:
+                messages.append({"role": "user", "content": out_text})
+
+        elif item_type in ("function_call", "custom_tool_call"):
+            if item_type == "custom_tool_call":
+                item = {**item, "arguments": json.dumps({"input": item.get("input", "")})}
+            call_id = item.get("call_id") or f"call_{uuid.uuid4().hex[:12]}"
+            name = item.get("name", "")
+            if item.get("namespace"):
+                name = item["namespace"] + "__" + name
+            name = _shorten_wire_name(name)
+            args = item.get("arguments", "{}")
+            args_str = (args if isinstance(args, str) else json.dumps(args)).strip() or "{}"
+            messages.append({
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [{
+                    "id": call_id,
+                    "type": "function",
+                    "function": {"name": name, "arguments": args_str}
                 }]
             })
 
@@ -87,17 +140,77 @@ def parse_responses_to_chat_messages(payload: dict[str, Any]) -> list[dict[str, 
                 output_str = json.dumps(output)
             else:
                 output_str = str(output)
-            messages.append({
-                "role": "tool",
-                "tool_call_id": call_id,
-                "content": output_str
-            })
+            if not call_id:
+                messages.append({"role": "user", "content": output_str})
+            else:
+                messages.append({
+                    "role": "tool",
+                    "tool_call_id": call_id,
+                    "content": output_str
+                })
 
-    # Chat APIs require parallel calls in one assistant message.
-    merged = []
+    # Chat APIs require assistant text + parallel tool_calls in one assistant message.
+    merged: list[dict[str, Any]] = []
     for message in messages:
-        if message.get('tool_calls') and merged and merged[-1].get('tool_calls'):
-            merged[-1]['tool_calls'].extend(message['tool_calls'])
+        if message.get("tool_calls") and merged and merged[-1].get("role") == "assistant":
+            if merged[-1].get("tool_calls"):
+                merged[-1]["tool_calls"].extend(message["tool_calls"])
+            else:
+                merged[-1]["tool_calls"] = list(message["tool_calls"])
         else:
             merged.append(message)
-    return merged
+
+    # Ensure every assistant tool_calls turn is immediately followed by its matching tool messages.
+    repaired: list[dict[str, Any]] = []
+    pending_ids: list[str] = []
+    seen_ids: set[str] = set()
+    deferred_barriers: list[dict[str, Any]] = []
+
+    def _flush_pending() -> None:
+        nonlocal pending_ids, deferred_barriers
+        for pid in pending_ids:
+            repaired.append({"role": "tool", "tool_call_id": pid, "content": "[Tool execution interrupted]"})
+        pending_ids = []
+        if deferred_barriers:
+            repaired.extend(deferred_barriers)
+            deferred_barriers = []
+
+    remaining_tool_ids = {m.get("tool_call_id") for m in merged if m.get("role") == "tool" and m.get("tool_call_id")}
+
+    for idx, msg in enumerate(merged):
+        role = msg.get("role")
+        if msg.get("tool_calls"):
+            if pending_ids:
+                _flush_pending()
+            for tc in msg["tool_calls"]:
+                tid = tc.get("id")
+                if tid:
+                    pending_ids.append(tid)
+                    seen_ids.add(tid)
+            repaired.append(msg)
+        elif role == "tool":
+            tid = msg.get("tool_call_id", "")
+            if tid in pending_ids:
+                pending_ids.remove(tid)
+                repaired.append(msg)
+                if not pending_ids and deferred_barriers:
+                    repaired.extend(deferred_barriers)
+                    deferred_barriers = []
+            elif tid in seen_ids:
+                repaired.append(msg)
+            else:
+                repaired.append({"role": "user", "content": f"[Tool output {tid}]\n{msg.get('content', '')}"})
+        else:
+            if pending_ids:
+                later_tool_ids = {m.get("tool_call_id") for m in merged[idx + 1:] if m.get("role") == "tool"}
+                if any(pid in later_tool_ids for pid in pending_ids):
+                    deferred_barriers.append(msg)
+                    continue
+                _flush_pending()
+            repaired.append(msg)
+
+    if pending_ids:
+        _flush_pending()
+
+    return repaired
+
