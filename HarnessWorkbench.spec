@@ -29,7 +29,7 @@ exe = EXE(
     a.binaries,
     a.datas,
     [],
-    name='OpenHarnessWorkbench',
+    name='Harness Workbench',
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
