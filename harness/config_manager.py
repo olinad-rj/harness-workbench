@@ -176,9 +176,9 @@ def discover_provider_models(
             if not isinstance(raw, dict):
                 continue
             model_id = str(raw.get("id") or "").strip()
-            if not model_id or model_id in existing_ids:
+            if not model_id or model_id in existing_ids or _UTILITY_MODEL_RE.search(model_id):
                 continue
-            if prov == "openrouter" and not _is_free_openrouter_model(raw):
+            if prov == "openrouter" and (model_id == "openrouter/free" or not _is_free_openrouter_model(raw)):
                 continue
 
             ctx = raw.get("context_length") or raw.get("max_model_len") or 131072
@@ -625,7 +625,7 @@ def reset_token_usage() -> dict[str, Any]:
 
 
 _UTILITY_MODEL_RE = re.compile(
-    r"(embed|rerank|bge-|e5-|moderation|guard|shield|whisper|tts|flux|sdxl|stable-diffusion|ocr|parse|reward)",
+    r"(embed|rerank|bge-|e5-|moderation|guard|shield|whisper|tts|flux|sdxl|stable-diffusion|ocr|parse|reward|gliner|pii|detector|nvclip|clip|riva-translate|content-safety|lyria|calibration)",
     re.IGNORECASE,
 )
 
@@ -778,6 +778,7 @@ def smart_analyze_and_reorder_models(app_cfg: Optional[dict[str, Any]] = None) -
                 "key": key,
                 "name": item.get("name", mid),
                 "ctx": item.get("ctx", 131072),
+                "max_out": item.get("max_out", 32768),
                 "hint": hint,
             })
 
@@ -786,13 +787,15 @@ def smart_analyze_and_reorder_models(app_cfg: Optional[dict[str, Any]] = None) -
         return {"success": False, "message": "Nenhum modelo candidato encontrado."}
 
     lines = [
-        f"{c['key']} ({c['ctx']//1024}k)" + (f" [{c['hint']}]" if c["hint"] else "")
+        f"{c['key']} (ctx={c['ctx']//1024}k, out={c['max_out']//1024}k)" + (f" [{c['hint']}]" if c["hint"] else "")
         for c in candidates
     ]
     prompt = (
-        "Selecione e ordene do MAIS INTELIGENTE ao menos capaz para código/raciocínio.\n"
-        "Regras: REMOVA modelos pequenos/fracos (1B,2B,3B,4B,7B,8B,9B,14B,15B). "
-        "MANTENHA modelos fortes (incl. chineses: DeepSeek, Qwen, GLM, Kimi, StepFun, LongCat, MiniMax, ERNIE).\n"
+        "Você é um arquiteto de LLMs avaliando apenas modelos GRATUITOS para código, raciocínio e agentes.\n"
+        "Regras:\n"
+        "1. REMOVA modelos pequenos/fracos (1B,1.7B,2B,3B,4B,e4b,7B,8B,9B,12B,14B,15B) e utilitários não-chat (áudio, visão CLIP, tradução, safety, PII, openrouter/free).\n"
+        "2. MANTENHA apenas modelos fortes e bem conceituados (incluindo chineses fortes: DeepSeek, Qwen, GLM, Kimi, StepFun, LongCat, MiniMax, ERNIE, MiMo).\n"
+        "3. ORDENE do MAIS PODEROSO e com MAIOR JANELA DE CONTEXTO (1º) ao menos capaz. Entre versões do mesmo modelo, priorize quem tem maior contexto (ex: 1M > 256k > 128k) e maior max_out.\n"
         "Candidatos:\n" + "\n".join(lines) + "\n\n"
         'Retorne APENAS JSON sem texto extra: {"keep":["prov::id",...]}'
     )
