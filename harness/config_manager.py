@@ -625,7 +625,7 @@ def reset_token_usage() -> dict[str, Any]:
 
 
 _UTILITY_MODEL_RE = re.compile(
-    r"(embed|rerank|bge-|e5-|moderation|guard|shield|whisper|tts|flux|sdxl|stable-diffusion|ocr|parse|reward|gliner|pii|detector|nvclip|clip|riva-translate|content-safety|lyria|calibration)",
+    r"(embed|rerank|bge-|e5-|moderation|guard|shield|whisper|tts|flux|sdxl|stable-diffusion|ocr|parse|reward|gliner|pii|detector|nvclip|clip|riva-translate|content-safety|lyria|calibration|(^|[-_/])(1b|1\.7b|2b|3b|4b|e4b|7b|8b|9b|12b|14b|15b)([-_:/]|$)|^openrouter/free$)",
     re.IGNORECASE,
 )
 
@@ -730,13 +730,41 @@ def _extract_judge_keys(text: str, valid_keys: set[str]) -> list[str]:
                     seen.add(vk)
                     ranked.append(vk)
 
-    if not ranked:
-        for m in re.finditer(r"([a-z]+::[A-Za-z0-9._/:+-]+)", raw):
-            vk = m.group(1)
-            if vk in valid_keys and vk not in seen:
-                seen.add(vk)
-                ranked.append(vk)
     return ranked
+
+
+def _call_judge_proxy(alias: str, prompt: str, timeout: float = 90.0) -> dict[str, Any]:
+    """Chama o proxy local para julgamento, aceitando content ou reasoning_content."""
+    import urllib.error
+    import urllib.request
+
+    payload = {
+        "model": alias,
+        "messages": [{"role": "user", "content": prompt}],
+        "max_tokens": 8192,
+        "temperature": 0.1,
+    }
+    req = urllib.request.Request(
+        "http://127.0.0.1:10100/v1/chat/completions",
+        headers={"Content-Type": "application/json", "Authorization": "Bearer test-free-fallback"},
+        data=json.dumps(payload).encode("utf-8"),
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        msg = (data.get("choices") or [{}])[0].get("message", {})
+        reply = (msg.get("content") or "").strip()
+        if not reply:
+            rc = (msg.get("reasoning_content") or "").strip()
+            if "{" in rc and "keep" in rc:
+                reply = rc
+        if not reply:
+            return {"success": False, "error": "Resposta vazia do provedor"}
+        return {"success": True, "reply": reply, "model_resolved": data.get("model") or alias}
+    except urllib.error.HTTPError as exc:
+        return {"success": False, "error": f"HTTP {exc.code}"}
+    except Exception as exc:
+        return {"success": False, "error": str(exc)}
 
 
 def smart_analyze_and_reorder_models(app_cfg: Optional[dict[str, Any]] = None) -> dict[str, Any]:
@@ -744,7 +772,7 @@ def smart_analyze_and_reorder_models(app_cfg: Optional[dict[str, Any]] = None) -
     Usa NVIDIA NIM primeiro (ou Super Fallback) para filtrar modelos fracos/minúsculos (1B-15B)
     e reordenar os melhores modelos gratuitos por inteligência/capacidade.
     """
-    from harness.tester import test_alias
+    from harness.codex_sync import restart_proxy_service
 
     _ANALYZE_PROGRESS["logs"] = []
     _set_analyze_progress(10, "1/4", "Atualizando catálogo ao vivo dos provedores...")
@@ -753,6 +781,10 @@ def smart_analyze_and_reorder_models(app_cfg: Optional[dict[str, Any]] = None) -
         app_cfg = load_app_config()
 
     discover_provider_models(app_cfg=app_cfg)
+    ok, msg = restart_proxy_service()
+    if not ok:
+        _set_analyze_progress(100, "erro", msg, running=False)
+        return {"success": False, "message": msg}
 
     provs_cfg = app_cfg.get("providers", {})
     enabled_provs = [p for p, d in provs_cfg.items() if d.get("enabled") and d.get("apiKey")]
@@ -802,15 +834,22 @@ def smart_analyze_and_reorder_models(app_cfg: Optional[dict[str, Any]] = None) -
 
     judge_aliases: list[str] = []
     if provs_cfg.get("nvidia", {}).get("enabled") and provs_cfg.get("nvidia", {}).get("apiKey"):
-        judge_aliases.append("nvidia/fallback")
+        judge_aliases.extend([
+            "nvidia/fallback",
+            "nvidia::nvidia/nemotron-3-ultra-550b-a55b",
+            "nvidia::nvidia/nemotron-3-super-120b-a12b",
+        ])
+    if provs_cfg.get("openrouter", {}).get("enabled") and provs_cfg.get("openrouter", {}).get("apiKey"):
+        judge_aliases.append("openrouter::nvidia/nemotron-3-ultra-550b-a55b:free")
     judge_aliases.append("super/fallback")
 
     last_err = "Nenhum provedor ativo para julgar os modelos."
     ranked_keys: list[str] = []
     used_judge = ""
     for idx, alias in enumerate(judge_aliases):
-        _set_analyze_progress(55 + idx * 15, "3/4", f"Consultando juiz {alias} ({len(candidates)} modelos)...")
-        res = test_alias(alias, test_prompt=prompt, max_tokens=4096, timeout=90)
+        pct = min(85, 50 + idx * 8)
+        _set_analyze_progress(pct, "3/4", f"Consultando juiz {alias} ({len(candidates)} modelos)...")
+        res = _call_judge_proxy(alias, prompt, timeout=90.0)
         if res.get("success") and res.get("reply"):
             ranked_keys = _extract_judge_keys(res["reply"], valid_keys)
             if ranked_keys:

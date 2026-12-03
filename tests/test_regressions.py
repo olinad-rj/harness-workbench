@@ -947,7 +947,7 @@ class CodexSubagentAndBridgeTests(unittest.TestCase):
         ]
         called_aliases = []
 
-        def fake_test_alias(alias, test_prompt="", max_tokens=2048, timeout=90):
+        def fake_judge(alias, prompt, timeout=90.0):
             called_aliases.append(alias)
             return {
                 "success": True,
@@ -958,7 +958,8 @@ class CodexSubagentAndBridgeTests(unittest.TestCase):
         try:
             with (
                 patch("harness.config_manager.discover_provider_models", return_value={"success": True, "totalAdded": 0}),
-                patch("harness.tester.test_alias", side_effect=fake_test_alias),
+                patch("harness.codex_sync.restart_proxy_service", return_value=(True, "ok")),
+                patch("harness.config_manager._call_judge_proxy", side_effect=fake_judge),
                 patch("harness.config_manager.save_app_config") as mock_save,
             ):
                 res = smart_analyze_and_reorder_models(app_cfg=cfg)
