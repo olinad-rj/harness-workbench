@@ -1411,6 +1411,52 @@ html, body {
 
 .btn-compact { padding: 4px 8px; font-size: 11px; }
 .btn-tiny { height: 20px; font-size: 9.5px; padding: 0 6px; }
+.btn-ai-pill {
+  flex: 0 0 auto;
+  height: 24px;
+  padding: 0 10px;
+  font-size: 11px;
+  font-weight: 700;
+  color: #FFFFFF;
+  box-shadow: 0 0 0 1px rgba(79, 134, 247, 0.45);
+}
+.ai-progress-box {
+  margin-top: 10px;
+  padding: 10px;
+  border-radius: 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--accent-line);
+}
+.ai-progress-head {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text);
+  margin-bottom: 6px;
+}
+.ai-progress-bar {
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--surface-3);
+  overflow: hidden;
+}
+.ai-progress-fill {
+  width: 0%;
+  height: 100%;
+  background: var(--accent);
+  transition: width 0.25s ease;
+}
+.ai-progress-logs {
+  margin-top: 8px;
+  max-height: 90px;
+  overflow-y: auto;
+  font-family: var(--font-code);
+  font-size: 10.5px;
+  line-height: 1.45;
+  color: var(--text-muted);
+}
 .btn-grow { flex: 1; justify-content: center; }
 .btn-grow-2 { flex: 2; justify-content: center; padding: 8px; }
 .btn-grow-pad { flex: 1; justify-content: center; padding: 8px; }

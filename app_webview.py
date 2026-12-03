@@ -47,11 +47,15 @@ from harness.config_manager import (
     AVAILABLE_MODELS,
     DEFAULT_SELECTED_MODELS,
     get_token_usage,
-    reset_token_usage
+    reset_token_usage,
+    discover_provider_models,
+    smart_analyze_and_reorder_models,
+    get_smart_analyze_progress,
 )
 from harness.codex_sync import (
     sync_native_codex,
     restart_proxy_service,
+    stop_old_proxy,
     sync_and_restart_codex,
     restore_native_codex,
     sync_deepseek_harness
@@ -467,6 +471,31 @@ class AppAPI:
         except Exception as e:
             return {"success": False, "message": str(e)}
 
+    @serialized
+    def discover_models(self, provider: str | None = None):
+        """Consulta os provedores e detecta novos modelos disponiveis automaticamente."""
+        try:
+            return discover_provider_models(provider=provider)
+        except Exception as e:
+            return {"success": False, "totalAdded": 0, "added": {}, "errors": {}, "message": str(e)}
+
+    def get_smart_analyze_status(self):
+        """Retorna o progresso atual da auto-análise de modelos."""
+        return get_smart_analyze_progress()
+
+    @serialized
+    def smart_analyze_models(self):
+        """Usa NVIDIA NIM / Super Fallback para filtrar modelos fracos e reordenar por inteligência."""
+        try:
+            res = smart_analyze_and_reorder_models()
+            if res.get("success"):
+                ok, msg = _sync_all()
+                if not ok:
+                    res["syncWarning"] = msg
+            return res
+        except Exception as e:
+            return {"success": False, "message": str(e)}
+
     def restart_proxy(self):
         try:
             ok, msg = restart_proxy_service()
@@ -476,13 +505,8 @@ class AppAPI:
 
 
 def _refresh_free_models_once():
-    """Atualiza a lista de modelos gratuitos do OpenCode e da Nous; falha mantém o catálogo atual."""
-    from harness import opencode_auth
-    from harness import hermes_auth
-    for name, fetch in (("opencode", opencode_auth.fetch_live_free_models), ("hermes", hermes_auth.fetch_live_free_models)):
-        models = fetch()
-        if models:
-            AVAILABLE_MODELS[name] = models
+    """Atualiza a lista de modelos de todos os provedores; falha mantém o catálogo atual."""
+    discover_provider_models()
 
 
 def _refresh_free_models_loop(interval_seconds: int = 6 * 3600):
@@ -552,6 +576,7 @@ def main():
         import ctypes
         ctypes.windll.user32.MessageBoxW(None, f'{e}\n\nDetalhes: {log_file}', 'Free Codex Fallback', 0x10)
     finally:
+        stop_old_proxy()
         if lock_file is not None:
             lock_file.close()
 

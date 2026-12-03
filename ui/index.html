@@ -160,6 +160,7 @@
             </div>
           </div>
           <div class="btn-row-trail" data-stop>
+            <button class="btn-ctrl btn-ctrl-primary btn-ai-pill" id="btnSmartAnalyzeRow" title="Auto-analisar modelos e reordenar por inteligência" data-action="smartAnalyzeModels" data-args='[]'>Analisar IA</button>
             <label class="switch-wrap" title="Ligar/Desligar Super Fallback">
               <input type="checkbox" id="switchSuper" data-change-action="toggleSuperSwitch" data-args='[]' />
               <span class="switch-slider"></span>
@@ -267,6 +268,7 @@
         <div class="modal-actions">
           <button class="btn-ctrl btn-ctrl-primary" data-action="saveProvider" data-args='["nvidia"]'>Salvar Chave</button>
           <button class="btn-ctrl" data-action="testProviderBatch" data-args='["nvidia"]'>Testar Todos</button>
+          <button class="btn-ctrl" data-action="discoverModelsFor" data-args='["nvidia"]'>Detectar Novos</button>
         </div>
       </div>
     </div>
@@ -304,6 +306,7 @@
         <div class="modal-actions">
           <button class="btn-ctrl btn-ctrl-primary" data-action="saveProvider" data-args='["openrouter"]'>Salvar Chave</button>
           <button class="btn-ctrl" data-action="testProviderBatch" data-args='["openrouter"]'>Testar Todos</button>
+          <button class="btn-ctrl" data-action="discoverModelsFor" data-args='["openrouter"]'>Detectar Novos</button>
         </div>
       </div>
     </div>
@@ -364,6 +367,7 @@
 
         <div class="modal-actions">
           <button class="btn-ctrl" data-action="testProviderBatch" data-args='["hermes"]'>Testar Todos</button>
+          <button class="btn-ctrl" data-action="discoverModelsFor" data-args='["hermes"]'>Detectar Novos</button>
           <button class="btn-ctrl ml-auto" data-action="toggleManualToken" data-args='[]'>Colar Token Manual</button>
         </div>
 
@@ -442,6 +446,7 @@
         <div class="modal-actions">
           <button class="btn-ctrl btn-ctrl-primary" data-action="saveProvider" data-args='["opencode"]'>Salvar Chave / Token</button>
           <button class="btn-ctrl" data-action="testProviderBatch" data-args='["opencode"]'>Testar Todos</button>
+          <button class="btn-ctrl" data-action="discoverModelsFor" data-args='["opencode"]'>Detectar Novos</button>
         </div>
 
         <div class="mt-6">
@@ -469,9 +474,18 @@
         <div class="super-quadrant" id="superOrderQuadrant">
           <div class="stack-gap-4" id="superOrderList"></div>
         </div>
+        <div class="ai-progress-box" id="smartAnalyzeProgressBox" hidden>
+          <div class="ai-progress-head">
+            <span id="smartAnalyzeStepText">Preparando análise...</span>
+            <span id="smartAnalyzePctText">0%</span>
+          </div>
+          <div class="ai-progress-bar"><div class="ai-progress-fill" id="smartAnalyzeBarFill"></div></div>
+          <div class="ai-progress-logs" id="smartAnalyzeLogs"></div>
+        </div>
         <div class="modal-actions stack">
           <button class="btn-ctrl btn-ctrl-primary" id="btnApplyAll" data-action="applyAll" data-args='[]'>Ativar Workbench no Codex</button>
           <div class="row-gap-6">
+            <button class="btn-ctrl" id="btnSmartAnalyzeModal" data-action="smartAnalyzeModels" data-args='[]'>Auto-Analisar (IA)</button>
             <button class="btn-ctrl" data-action="testChain" data-args='["super/fallback"]'>Testar Rota</button>
             <button class="btn-ctrl" data-action="restartProxy" data-args='[]'>Recarregar Proxy</button>
           </div>

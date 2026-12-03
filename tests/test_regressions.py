@@ -876,6 +876,105 @@ class CodexSubagentAndBridgeTests(unittest.TestCase):
         self.assertEqual(events[-1][0], 'response.completed')
         self.assertEqual(b.items[0]['content'][0]['text'], 'Resposta gerada apenas no canal de raciocinio')
 
+    def test_discover_provider_models_filters_and_persists(self):
+        from unittest.mock import MagicMock
+        from harness.config_manager import AVAILABLE_MODELS, discover_provider_models
+        cfg = {
+            "providers": {
+                "nvidia": {"enabled": True, "apiKey": "nv_k", "selectedModels": []},
+                "openrouter": {"enabled": True, "apiKey": "", "selectedModels": []},
+                "hermes": {"enabled": False, "apiKey": "", "selectedModels": []},
+                "opencode": {"enabled": False, "apiKey": "", "selectedModels": []},
+            }
+        }
+        orig_nv = list(AVAILABLE_MODELS["nvidia"])
+        orig_or = list(AVAILABLE_MODELS["openrouter"])
+        orig_hm = list(AVAILABLE_MODELS["hermes"])
+        orig_oc = list(AVAILABLE_MODELS["opencode"])
+
+        def fake_urlopen(req, timeout=8.0):
+            url = req.full_url
+            if "nvidia.com" in url:
+                payload = {"data": [{"id": "nvidia/nemotron-3-ultra-550b-a55b"}, {"id": "meta/llama-4-maverick"}]}
+            else:
+                payload = {"data": [
+                    {"id": "qwen/qwen3-coder:free", "name": "Qwen3 Coder Free", "context_length": 262144},
+                    {"id": "openai/gpt-5", "name": "Paid GPT-5", "pricing": {"prompt": "0.01", "completion": "0.03"}},
+                ]}
+            cm = MagicMock()
+            cm.__enter__.return_value.read.return_value = json.dumps(payload).encode("utf-8")
+            return cm
+
+        try:
+            with (
+                patch("urllib.request.urlopen", side_effect=fake_urlopen),
+                patch("harness.config_manager.save_app_config") as mock_save,
+                patch("harness.opencode_auth.fetch_live_free_models", return_value=[{"id": "opencode/new-free", "name": "New Free", "ctx": 128000, "max_out": 32768, "tier": 2}]),
+                patch("harness.hermes_auth.fetch_live_free_models", return_value=[]),
+            ):
+                res = discover_provider_models(app_cfg=cfg)
+                self.assertTrue(res["success"])
+                self.assertEqual(res["totalAdded"], 3)
+                mock_save.assert_called_once()
+                or_ids = {m["id"] for m in AVAILABLE_MODELS["openrouter"]}
+                self.assertIn("qwen/qwen3-coder:free", or_ids)
+                self.assertNotIn("openai/gpt-5", or_ids)
+        finally:
+            AVAILABLE_MODELS["nvidia"] = orig_nv
+            AVAILABLE_MODELS["openrouter"] = orig_or
+            AVAILABLE_MODELS["hermes"] = orig_hm
+            AVAILABLE_MODELS["opencode"] = orig_oc
+
+    def test_smart_analyze_and_reorder_models_uses_nvidia_first(self):
+        from harness.config_manager import AVAILABLE_MODELS, smart_analyze_and_reorder_models
+        cfg = {
+            "providers": {
+                "nvidia": {"enabled": True, "apiKey": "nv_k", "selectedModels": ["nvidia/nemotron-3-ultra-550b-a55b"]},
+                "openrouter": {"enabled": True, "apiKey": "or_k", "selectedModels": ["nvidia/nemotron-3-ultra-550b-a55b:free"]},
+                "hermes": {"enabled": False, "apiKey": "", "selectedModels": []},
+                "opencode": {"enabled": False, "apiKey": "", "selectedModels": []},
+            },
+            "superFallbackOrder": [],
+        }
+        orig_nv = list(AVAILABLE_MODELS["nvidia"])
+        orig_or = list(AVAILABLE_MODELS["openrouter"])
+        AVAILABLE_MODELS["nvidia"] = [
+            {"id": "nvidia/nemotron-3-ultra-550b-a55b", "name": "Nemotron 550B", "ctx": 1000000, "tier": 1},
+            {"id": "meta/llama-3.2-1b-instruct", "name": "Llama 1B", "ctx": 131072, "tier": 4},
+        ]
+        AVAILABLE_MODELS["openrouter"] = [
+            {"id": "deepseek/deepseek-r1:free", "name": "DeepSeek R1 Free", "ctx": 163840, "tier": 1},
+        ]
+        called_aliases = []
+
+        def fake_test_alias(alias, test_prompt="", max_tokens=2048, timeout=90):
+            called_aliases.append(alias)
+            return {
+                "success": True,
+                "model_resolved": "nvidia/nemotron-3-ultra-550b-a55b",
+                "reply": '```json\n{"keep": ["openrouter::deepseek/deepseek-r1:free", "nvidia::nvidia/nemotron-3-ultra-550b-a55b"]}\n```',
+            }
+
+        try:
+            with (
+                patch("harness.config_manager.discover_provider_models", return_value={"success": True, "totalAdded": 0}),
+                patch("harness.tester.test_alias", side_effect=fake_test_alias),
+                patch("harness.config_manager.save_app_config") as mock_save,
+            ):
+                res = smart_analyze_and_reorder_models(app_cfg=cfg)
+                self.assertTrue(res["success"])
+                self.assertEqual(called_aliases[0], "nvidia/fallback")
+                self.assertEqual(res["order"], [
+                    "openrouter::deepseek/deepseek-r1:free",
+                    "nvidia::nvidia/nemotron-3-ultra-550b-a55b",
+                ])
+                self.assertEqual(cfg["superFallbackOrder"], res["order"])
+                self.assertEqual(cfg["providers"]["nvidia"]["selectedModels"], ["nvidia/nemotron-3-ultra-550b-a55b"])
+                mock_save.assert_called_once()
+        finally:
+            AVAILABLE_MODELS["nvidia"] = orig_nv
+            AVAILABLE_MODELS["openrouter"] = orig_or
+
 
 if __name__ == '__main__':
     unittest.main()

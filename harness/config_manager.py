@@ -60,12 +60,159 @@ MODEL_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/:+-]{2,119}$")
 
 
 def apply_manual_models(cfg: dict[str, Any]) -> None:
-    """Mescla os modelos adicionados manualmente ao catálogo base de cada provedor manual."""
+    """Mescla modelos manuais e descobertos ao catálogo base de cada provedor manual."""
     for prov in MANUAL_PROVIDERS:
         base = _BASE_MODELS[prov]
         known = {m["id"] for m in base}
-        extra = [dict(m, custom=True) for m in cfg.get("providers", {}).get(prov, {}).get("customModels", []) if m.get("id") not in known]
+        prov_cfg = cfg.get("providers", {}).get(prov, {})
+        extra = []
+        for field, flag in (("customModels", "custom"), ("discoveredModels", "discovered")):
+            for m in prov_cfg.get(field, []):
+                mid = m.get("id") if isinstance(m, dict) else None
+                if mid and mid not in known:
+                    known.add(mid)
+                    extra.append(dict(m, **{flag: True}))
         AVAILABLE_MODELS[prov] = base + extra
+
+
+def _is_free_openrouter_model(item: dict[str, Any]) -> bool:
+    model_id = str(item.get("id", ""))
+    if model_id.endswith(":free"):
+        return True
+    pricing = item.get("pricing")
+    if isinstance(pricing, dict):
+        try:
+            return float(pricing.get("prompt", 1)) == 0.0 and float(pricing.get("completion", 1)) == 0.0
+        except (TypeError, ValueError):
+            return False
+    return False
+
+
+def discover_provider_models(
+    provider: Optional[str] = None,
+    app_cfg: Optional[dict[str, Any]] = None,
+    timeout: float = 8.0,
+) -> dict[str, Any]:
+    """Consulta os endpoints de modelos de cada provedor e registra novos modelos automaticamente."""
+    import urllib.error
+    import urllib.request
+
+    if app_cfg is None:
+        app_cfg = load_app_config()
+
+    targets = [provider] if provider else list(AVAILABLE_MODELS.keys())
+    default_urls = {
+        "nvidia": "https://integrate.api.nvidia.com/v1",
+        "openrouter": "https://openrouter.ai/api/v1",
+    }
+
+    added: dict[str, list[dict[str, Any]]] = {}
+    errors: dict[str, str] = {}
+    changed = False
+
+    for prov in targets:
+        if prov not in AVAILABLE_MODELS:
+            errors[prov] = "Provedor invalido"
+            continue
+
+        if prov in ("opencode", "hermes"):
+            try:
+                if prov == "opencode":
+                    from harness import opencode_auth as mod
+                else:
+                    from harness import hermes_auth as mod
+                live = mod.fetch_live_free_models()
+            except Exception as exc:
+                errors[prov] = str(exc)
+                continue
+            if not live:
+                continue
+            existing_ids = {m["id"] for m in AVAILABLE_MODELS.get(prov, [])}
+            prov_added = []
+            merged = []
+            for m in live:
+                entry = dict(m)
+                if entry.get("id") and entry["id"] not in existing_ids:
+                    entry["discovered"] = True
+                    prov_added.append(entry)
+                merged.append(entry)
+            AVAILABLE_MODELS[prov] = merged
+            if prov_added:
+                added[prov] = prov_added
+            continue
+
+        p_data = app_cfg.setdefault("providers", {}).setdefault(prov, {})
+        base_url = str(p_data.get("baseUrl") or default_urls[prov]).rstrip("/")
+        url = f"{base_url}/models"
+        headers = {"Accept": "application/json", "User-Agent": "harness-workbench/1.0"}
+        api_key = str(p_data.get("apiKey") or "").strip()
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+
+        try:
+            req = urllib.request.Request(url, headers=headers, method="GET")
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                payload = json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            errors[prov] = f"HTTP {exc.code}"
+            continue
+        except Exception as exc:
+            errors[prov] = str(exc)
+            continue
+
+        raw_models = payload.get("data") if isinstance(payload, dict) else None
+        if not isinstance(raw_models, list):
+            errors[prov] = "Resposta /models invalida"
+            continue
+
+        existing_ids = {m["id"] for m in AVAILABLE_MODELS.get(prov, [])}
+        discovered_list = p_data.setdefault("discoveredModels", [])
+        if not isinstance(discovered_list, list):
+            discovered_list = []
+            p_data["discoveredModels"] = discovered_list
+
+        prov_added = []
+        for raw in raw_models:
+            if not isinstance(raw, dict):
+                continue
+            model_id = str(raw.get("id") or "").strip()
+            if not model_id or model_id in existing_ids:
+                continue
+            if prov == "openrouter" and not _is_free_openrouter_model(raw):
+                continue
+
+            ctx = raw.get("context_length") or raw.get("max_model_len") or 131072
+            try:
+                ctx_int = int(ctx)
+            except (TypeError, ValueError):
+                ctx_int = 131072
+
+            entry = {
+                "id": model_id,
+                "name": str(raw.get("name") or model_id).strip()[:80],
+                "ctx": ctx_int,
+                "max_out": 32768,
+                "tier": 5,
+                "discovered": True,
+            }
+            existing_ids.add(model_id)
+            discovered_list.append(entry)
+            prov_added.append(entry)
+            changed = True
+
+        if prov_added:
+            added[prov] = prov_added
+
+    if changed:
+        save_app_config(app_cfg)
+        apply_manual_models(app_cfg)
+
+    return {
+        "success": True,
+        "added": added,
+        "totalAdded": sum(len(v) for v in added.values()),
+        "errors": errors,
+    }
 
 
 DEFAULT_SELECTED_MODELS = {
@@ -475,4 +622,227 @@ def reset_token_usage() -> dict[str, Any]:
     except Exception:
         pass
     return blank
+
+
+_UTILITY_MODEL_RE = re.compile(
+    r"(embed|rerank|bge-|e5-|moderation|guard|shield|whisper|tts|flux|sdxl|stable-diffusion|ocr|parse|reward)",
+    re.IGNORECASE,
+)
+
+
+def _lookup_model_web_hint(model_id: str, timeout: float = 3.0) -> str:
+    """Consulta a API pública do HuggingFace para obter sinais de popularidade/tipo de modelos desconhecidos."""
+    import urllib.parse
+    import urllib.request
+
+    slug = model_id.split(":", 1)[0].split("/")[-1]
+    if not slug:
+        return ""
+    url = f"https://huggingface.co/api/models?search={urllib.parse.quote(slug)}&limit=1"
+    try:
+        req = urllib.request.Request(url, headers={"Accept": "application/json", "User-Agent": "harness-workbench/1.0"})
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            items = json.loads(resp.read().decode("utf-8"))
+        if isinstance(items, list) and items:
+            top = items[0]
+            return f"hf={top.get('id', '')} likes={top.get('likes', 0)} dl={top.get('downloads', 0)}"
+    except Exception:
+        pass
+    return ""
+
+
+def _extract_json_object(text: str) -> Optional[dict[str, Any]]:
+    raw = (text or "").strip()
+    if raw.startswith("```"):
+        raw = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw, flags=re.IGNORECASE | re.DOTALL).strip()
+    start = raw.find("{")
+    end = raw.rfind("}")
+    if start == -1 or end <= start:
+        return None
+    try:
+        obj = json.loads(raw[start : end + 1])
+        return obj if isinstance(obj, dict) else None
+    except Exception:
+        return None
+
+
+_ANALYZE_PROGRESS: dict[str, Any] = {
+    "running": False,
+    "percent": 0,
+    "step": "",
+    "message": "",
+    "logs": [],
+}
+
+
+def get_smart_analyze_progress() -> dict[str, Any]:
+    return dict(_ANALYZE_PROGRESS, logs=list(_ANALYZE_PROGRESS.get("logs", [])))
+
+
+def _set_analyze_progress(percent: int, step: str, message: str, running: bool = True) -> None:
+    _ANALYZE_PROGRESS["running"] = running
+    _ANALYZE_PROGRESS["percent"] = percent
+    _ANALYZE_PROGRESS["step"] = step
+    _ANALYZE_PROGRESS["message"] = message
+    logs = _ANALYZE_PROGRESS.setdefault("logs", [])
+    logs.append(f"[{step}] {message}")
+    if len(logs) > 20:
+        del logs[:-20]
+
+
+def _extract_judge_keys(text: str, valid_keys: set[str]) -> list[str]:
+    """Extrai chaves 'prov::id' da resposta do juiz, aceitando JSON objeto, array ou lista."""
+    raw = (text or "").strip()
+    if raw.startswith("```"):
+        raw = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw, flags=re.IGNORECASE | re.DOTALL).strip()
+
+    items: list[Any] = []
+    obj = _extract_json_object(raw)
+    if obj and isinstance(obj.get("keep"), list):
+        items = obj["keep"]
+    else:
+        arr_start, arr_end = raw.find("["), raw.rfind("]")
+        if arr_start != -1 and arr_end > arr_start:
+            try:
+                parsed_arr = json.loads(raw[arr_start : arr_end + 1])
+                if isinstance(parsed_arr, list):
+                    items = parsed_arr
+            except Exception:
+                pass
+
+    by_model_id: dict[str, list[str]] = {}
+    for vk in valid_keys:
+        _, mid = vk.split("::", 1)
+        by_model_id.setdefault(mid, []).append(vk)
+
+    ranked: list[str] = []
+    seen: set[str] = set()
+    for entry in items:
+        if not isinstance(entry, str):
+            continue
+        val = entry.strip()
+        if val in valid_keys and val not in seen:
+            seen.add(val)
+            ranked.append(val)
+        elif val in by_model_id:
+            for vk in by_model_id[val]:
+                if vk not in seen:
+                    seen.add(vk)
+                    ranked.append(vk)
+
+    if not ranked:
+        for m in re.finditer(r"([a-z]+::[A-Za-z0-9._/:+-]+)", raw):
+            vk = m.group(1)
+            if vk in valid_keys and vk not in seen:
+                seen.add(vk)
+                ranked.append(vk)
+    return ranked
+
+
+def smart_analyze_and_reorder_models(app_cfg: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    """
+    Usa NVIDIA NIM primeiro (ou Super Fallback) para filtrar modelos fracos/minúsculos (1B-15B)
+    e reordenar os melhores modelos gratuitos por inteligência/capacidade.
+    """
+    from harness.tester import test_alias
+
+    _ANALYZE_PROGRESS["logs"] = []
+    _set_analyze_progress(10, "1/4", "Atualizando catálogo ao vivo dos provedores...")
+
+    if app_cfg is None:
+        app_cfg = load_app_config()
+
+    discover_provider_models(app_cfg=app_cfg)
+
+    provs_cfg = app_cfg.get("providers", {})
+    enabled_provs = [p for p, d in provs_cfg.items() if d.get("enabled") and d.get("apiKey")]
+    target_provs = enabled_provs or list(AVAILABLE_MODELS.keys())
+
+    _set_analyze_progress(30, "2/4", "Pré-filtrando utilitários e checando modelos desconhecidos...")
+    candidates: list[dict[str, Any]] = []
+    valid_keys: set[str] = set()
+    unknown_checked = 0
+
+    for prov in target_provs:
+        for item in AVAILABLE_MODELS.get(prov, []):
+            mid = str(item.get("id") or "").strip()
+            if not mid or _UTILITY_MODEL_RE.search(mid):
+                continue
+            key = f"{prov}::{mid}"
+            valid_keys.add(key)
+            hint = ""
+            if item.get("discovered") and unknown_checked < 6:
+                hint = _lookup_model_web_hint(mid)
+                unknown_checked += 1
+            candidates.append({
+                "key": key,
+                "name": item.get("name", mid),
+                "ctx": item.get("ctx", 131072),
+                "hint": hint,
+            })
+
+    if not candidates:
+        _set_analyze_progress(100, "erro", "Nenhum modelo candidato encontrado.", running=False)
+        return {"success": False, "message": "Nenhum modelo candidato encontrado."}
+
+    lines = [
+        f"{c['key']} ({c['ctx']//1024}k)" + (f" [{c['hint']}]" if c["hint"] else "")
+        for c in candidates
+    ]
+    prompt = (
+        "Selecione e ordene do MAIS INTELIGENTE ao menos capaz para código/raciocínio.\n"
+        "Regras: REMOVA modelos pequenos/fracos (1B,2B,3B,4B,7B,8B,9B,14B,15B). "
+        "MANTENHA modelos fortes (incl. chineses: DeepSeek, Qwen, GLM, Kimi, StepFun, LongCat, MiniMax, ERNIE).\n"
+        "Candidatos:\n" + "\n".join(lines) + "\n\n"
+        'Retorne APENAS JSON sem texto extra: {"keep":["prov::id",...]}'
+    )
+
+    judge_aliases: list[str] = []
+    if provs_cfg.get("nvidia", {}).get("enabled") and provs_cfg.get("nvidia", {}).get("apiKey"):
+        judge_aliases.append("nvidia/fallback")
+    judge_aliases.append("super/fallback")
+
+    last_err = "Nenhum provedor ativo para julgar os modelos."
+    ranked_keys: list[str] = []
+    used_judge = ""
+    for idx, alias in enumerate(judge_aliases):
+        _set_analyze_progress(55 + idx * 15, "3/4", f"Consultando juiz {alias} ({len(candidates)} modelos)...")
+        res = test_alias(alias, test_prompt=prompt, max_tokens=4096, timeout=90)
+        if res.get("success") and res.get("reply"):
+            ranked_keys = _extract_judge_keys(res["reply"], valid_keys)
+            if ranked_keys:
+                used_judge = res.get("model_resolved") or alias
+                break
+            snippet = res["reply"].replace("\n", " ")[:90]
+            last_err = f"Resposta inválida do juiz ({alias}): {snippet}"
+        else:
+            last_err = res.get("error") or last_err
+
+    if not ranked_keys:
+        _set_analyze_progress(100, "erro", last_err, running=False)
+        return {"success": False, "message": f"Falha na auto-análise: {last_err}"}
+
+    _set_analyze_progress(90, "4/4", f"Aplicando ranking ({len(ranked_keys)} modelos) e sincronizando...")
+    by_prov: dict[str, list[str]] = {p: [] for p in target_provs}
+    for k in ranked_keys:
+        prov, mid = k.split("::", 1)
+        if prov in by_prov:
+            by_prov[prov].append(mid)
+
+    for prov, mids in by_prov.items():
+        if mids:
+            provs_cfg.setdefault(prov, {})["selectedModels"] = mids
+
+    app_cfg["superFallbackOrder"] = ranked_keys
+    save_app_config(app_cfg)
+
+    dropped = len(candidates) - len(ranked_keys)
+    _set_analyze_progress(100, "concluído", f"Concluído por {used_judge}: {len(ranked_keys)} mantidos, {dropped} removidos.", running=False)
+    return {
+        "success": True,
+        "judge": used_judge,
+        "keptCount": len(ranked_keys),
+        "droppedCount": dropped,
+        "order": ranked_keys,
+    }
 

@@ -262,7 +262,7 @@ document.addEventListener("keydown", (e) => {
 
         const lbl = document.createElement("span");
         lbl.className = "model-label";
-        lbl.innerText = item.name;
+        lbl.innerText = item.discovered ? `${item.name} [NOVO]` : item.name;
         lbl.onclick = () => { chk.checked = !chk.checked; chk.onchange(); };
 
         left.appendChild(chk);
@@ -1202,8 +1202,87 @@ document.addEventListener("keydown", (e) => {
       }
     }
 
+    function renderSmartAnalyzeProgress(st) {
+      const box = document.getElementById("smartAnalyzeProgressBox");
+      const stepEl = document.getElementById("smartAnalyzeStepText");
+      const pctEl = document.getElementById("smartAnalyzePctText");
+      const fillEl = document.getElementById("smartAnalyzeBarFill");
+      const logsEl = document.getElementById("smartAnalyzeLogs");
+      if (!box || !st) return;
+      box.hidden = false;
+      const pct = Math.max(0, Math.min(100, Number(st.percent || 0)));
+      if (stepEl) stepEl.innerText = st.message || "Analisando...";
+      if (pctEl) pctEl.innerText = `${pct}%`;
+      if (fillEl) fillEl.style.width = `${pct}%`;
+      if (logsEl && Array.isArray(st.logs)) {
+        logsEl.innerText = st.logs.join("\n");
+        logsEl.scrollTop = logsEl.scrollHeight;
+      }
+      if (st.message) setConsole(st.message, st.step === "erro" ? "err" : "normal");
+    }
+
+    async function smartAnalyzeModels() {
+      const btns = [document.getElementById("btnSmartAnalyzeRow"), document.getElementById("btnSmartAnalyzeModal")].filter(Boolean);
+      btns.forEach(b => { b.disabled = true; });
+      const rowBtn = document.getElementById("btnSmartAnalyzeRow");
+      const oldRowText = rowBtn ? rowBtn.innerText : "Analisar IA";
+      if (rowBtn) rowBtn.innerText = "Analisando...";
+      openModal("modalSuper");
+      renderSmartAnalyzeProgress({ percent: 5, step: "0/4", message: "Iniciando análise via NVIDIA / Super Fallback...", logs: ["[0/4] Iniciando..."] });
+
+      const pollTimer = setInterval(async () => {
+        try {
+          const st = await window.pywebview.api.get_smart_analyze_status();
+          if (st) renderSmartAnalyzeProgress(st);
+        } catch (_) {}
+      }, 450);
+
+      try {
+        const res = await window.pywebview.api.smart_analyze_models();
+        const st = await window.pywebview.api.get_smart_analyze_status();
+        if (st) renderSmartAnalyzeProgress(st);
+        if (res && res.success) {
+          setConsole(`IA (${res.judge}) manteve ${res.keptCount} modelos e removeu ${res.droppedCount} fracos.`, "ok");
+          refreshState();
+        } else {
+          setConsole("Falha na auto-análise: " + (res ? res.message : "desconhecido"), "err");
+        }
+      } catch (err) {
+        setConsole("Erro na auto-análise: " + err, "err");
+      } finally {
+        clearInterval(pollTimer);
+        if (rowBtn) rowBtn.innerText = oldRowText;
+        btns.forEach(b => { b.disabled = false; });
+      }
+    }
+
+    async function discoverModelsFor(provider = null, silent = false) {
+      if (!window.pywebview || !window.pywebview.api) return;
+      if (!silent) {
+        setConsole(`Buscando novos modelos${provider ? ' em ' + provider : ''}...`, "normal");
+      }
+      try {
+        const res = await window.pywebview.api.discover_models(provider);
+        if (res && res.totalAdded > 0) {
+          const summary = Object.entries(res.added || {})
+            .map(([p, list]) => `${p}: ${list.length}`)
+            .join(", ");
+          setConsole(`Novos modelos detectados (${summary}).`, "ok");
+          refreshState();
+        } else if (!silent) {
+          const errText = Object.entries((res && res.errors) || {})
+            .map(([p, e]) => `${p}: ${e}`)
+            .join("; ");
+          setConsole(errText ? `Nenhum novo modelo (${errText}).` : "Nenhum novo modelo encontrado.", "normal");
+        }
+      } catch (err) {
+        if (!silent) setConsole("Erro ao detectar modelos: " + err, "err");
+      }
+    }
+
     window.addEventListener('pywebviewready', () => {
       refreshState();
+      discoverModelsFor(null, true);
       setInterval(refreshState, 6000);
     });
   
