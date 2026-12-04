@@ -65,6 +65,127 @@ ALL_ROLES = sorted(SPECIALISTS) + ["coder", "reasoner", "planner", "fast", "nvid
 
 import re
 
+MAX_READ_STEPS = 5
+_IGNORED_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", "build", "dist"}
+_BLOCKED_NAMES = {".env", "auth.json", "opencode.db", ".credentials.yaml", "secrets.json"}
+
+READONLY_TOOLS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "list_dir",
+            "description": "List files and subdirectories in a directory (read-only).",
+            "parameters": {
+                "type": "object",
+                "properties": {"path": {"type": "string", "description": "Directory path (default '.')."}},
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "search_text",
+            "description": "Search for a text or regex pattern in files (read-only).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "pattern": {"type": "string", "description": "Text or regex to search for."},
+                    "path": {"type": "string", "description": "File or directory path (default '.')."},
+                },
+                "required": ["pattern"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "read_file",
+            "description": "Read a line range from a text file (max 200 lines per call).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "File path to read."},
+                    "start_line": {"type": "integer", "description": "1-based start line (default 1)."},
+                    "end_line": {"type": "integer", "description": "1-based end line (default 120)."},
+                },
+                "required": ["path"],
+            },
+        },
+    },
+]
+
+
+def _is_blocked_path(p: Path) -> bool:
+    name = p.name.lower()
+    if name in _BLOCKED_NAMES or name.startswith(".env.") or p.suffix.lower() in (".pem", ".key"):
+        return True
+    return ".free-codex-fallback" in str(p).lower() and name == "config.json"
+
+
+def _exec_readonly_tool(name: str, raw_args: str | dict) -> str:
+    try:
+        args = json.loads(raw_args) if isinstance(raw_args, str) else (raw_args or {})
+        if not isinstance(args, dict):
+            args = {}
+    except Exception:
+        return "Erro: argumentos JSON invalidos."
+
+    try:
+        if name == "list_dir":
+            target = Path(str(args.get("path") or ".")).expanduser().resolve()
+            if not target.is_dir():
+                return f"Diretorio nao encontrado: {target}"
+            entries = []
+            for item in sorted(target.iterdir(), key=lambda x: (not x.is_dir(), x.name.lower())):
+                if item.name in _IGNORED_DIRS:
+                    continue
+                entries.append(f"{item.name}/" if item.is_dir() else item.name)
+                if len(entries) >= 60:
+                    entries.append("... (truncado em 60 itens)")
+                    break
+            return "\n".join(entries) or "(diretorio vazio)"
+
+        if name == "read_file":
+            target = Path(str(args.get("path") or "")).expanduser().resolve()
+            if _is_blocked_path(target):
+                return "Acesso negado: arquivo sensivel protegido."
+            if not target.is_file():
+                return f"Arquivo nao encontrado: {target}"
+            start = max(1, int(args.get("start_line") or 1))
+            end = min(start + 199, max(start, int(args.get("end_line") or (start + 119))))
+            lines = target.read_text(encoding="utf-8", errors="replace").splitlines()
+            slice_lines = [f"{i}: {lines[i - 1]}" for i in range(start, min(end, len(lines)) + 1)]
+            out = "\n".join(slice_lines)
+            return out[:16000] if out else "(arquivo vazio ou intervalo fora do fim)"
+
+        if name == "search_text":
+            pattern = str(args.get("pattern") or "").strip()
+            if not pattern:
+                return "Erro: pattern vazio."
+            rx = re.compile(pattern, re.IGNORECASE)
+            root = Path(str(args.get("path") or ".")).expanduser().resolve()
+            files = [root] if root.is_file() else [
+                f for f in root.rglob("*")
+                if f.is_file() and not any(part in _IGNORED_DIRS for part in f.parts)
+            ]
+            hits = []
+            for f in files:
+                if _is_blocked_path(f) or f.stat().st_size > 262144:
+                    continue
+                try:
+                    for lineno, line in enumerate(f.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+                        if rx.search(line):
+                            hits.append(f"{f}:{lineno}: {line.strip()[:160]}")
+                            if len(hits) >= 30:
+                                return "\n".join(hits) + "\n... (truncado em 30 ocorrencias)"
+                except Exception:
+                    continue
+            return "\n".join(hits) or "Nenhuma ocorrencia encontrada."
+
+        return f"Ferramenta desconhecida: {name}"
+    except Exception as exc:
+        return f"Erro ao executar {name}: {exc}"
+
 
 def _strip_thoughts(text: str) -> str:
     if not text:
@@ -73,33 +194,69 @@ def _strip_thoughts(text: str) -> str:
     return cleaned or text.strip()
 
 
+def _post_proxy(payload: dict) -> dict:
+    data = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(
+        PROXY_URL,
+        data=data,
+        headers={"Content-Type": "application/json", "Authorization": "Bearer local"},
+    )
+    with urllib.request.urlopen(req, timeout=240) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
 def call_single_provider(model_id: str, role_name: str, task: str) -> str:
     persona = SPECIALISTS[role_name.lower()][0] if role_name.lower() in SPECIALISTS else (
         "Focus exclusively on completing the given subtask with high technical precision, "
         "directness, and functional code/analysis. Avoid boilerplate."
     )
-    payload = {
-        "model": model_id,
-        "messages": [
-            {
-                "role": "system",
-                "content": f"You are a specialized AI subagent with role: {role_name.upper()}.\n{persona}"
-            },
-            {"role": "user", "content": task}
-        ],
-        "temperature": 0.2
-    }
-    data = json.dumps(payload).encode("utf-8")
-    req = urllib.request.Request(
-        PROXY_URL,
-        data=data,
-        headers={"Content-Type": "application/json", "Authorization": "Bearer local"}
-    )
-    with urllib.request.urlopen(req, timeout=240) as resp:
-        res_data = json.loads(resp.read().decode("utf-8"))
+    messages: list[dict] = [
+        {
+            "role": "system",
+            "content": (
+                f"You are a specialized AI subagent with role: {role_name.upper()}.\n{persona}\n"
+                "You have read-only tools (list_dir, search_text, read_file) to inspect files before answering."
+            ),
+        },
+        {"role": "user", "content": task},
+    ]
+
+    use_tools = True
+    for step in range(MAX_READ_STEPS + 1):
+        payload: dict = {"model": model_id, "messages": messages, "temperature": 0.2}
+        if use_tools and step < MAX_READ_STEPS:
+            payload["tools"] = READONLY_TOOLS
+        try:
+            res_data = _post_proxy(payload)
+        except urllib.error.HTTPError as exc:
+            if use_tools and exc.code in (400, 422) and step == 0:
+                use_tools = False
+                res_data = _post_proxy({"model": model_id, "messages": messages, "temperature": 0.2})
+            else:
+                raise
+
         msg = (res_data.get("choices") or [{}])[0].get("message") or {}
+        tool_calls = msg.get("tool_calls") or []
+        if tool_calls and use_tools and step < MAX_READ_STEPS:
+            messages.append({
+                "role": "assistant",
+                "content": msg.get("content") or "",
+                "tool_calls": tool_calls,
+            })
+            for tc in tool_calls:
+                fn = tc.get("function") or {}
+                result_text = _exec_readonly_tool(fn.get("name", ""), fn.get("arguments", "{}"))
+                messages.append({
+                    "role": "tool",
+                    "tool_call_id": tc.get("id") or "call_0",
+                    "content": result_text,
+                })
+            continue
+
         raw_text = msg.get("content") or msg.get("reasoning_content") or ""
         return _strip_thoughts(str(raw_text))
+
+    return ""
 
 def query_subagent_with_failover(role: str, task: str, preferred_provider: str | None = None, explicit_model: str | None = None) -> tuple[str, str]:
     """

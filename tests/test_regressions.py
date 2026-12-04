@@ -993,6 +993,26 @@ class CodexSubagentAndBridgeTests(unittest.TestCase):
             {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA", "detail": "high"}},
         ])
 
+    def test_mcp_subagent_readonly_tools_and_loop(self):
+        import mcp_multiagent
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "sample.py").write_text("def hello():\n    return 42\n", encoding="utf-8")
+            (root / ".env").write_text("SECRET=123\n", encoding="utf-8")
+
+            self.assertIn("sample.py", mcp_multiagent._exec_readonly_tool("list_dir", {"path": str(root)}))
+            self.assertIn("return 42", mcp_multiagent._exec_readonly_tool("search_text", {"pattern": "return 42", "path": str(root)}))
+            self.assertIn("Acesso negado", mcp_multiagent._exec_readonly_tool("read_file", {"path": str(root / ".env")}))
+
+            replies = [
+                {"choices": [{"message": {"content": "", "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "read_file", "arguments": json.dumps({"path": str(root / "sample.py")})}}]}}]},
+                {"choices": [{"message": {"content": "hello retorna 42"}}]},
+            ]
+            with patch("mcp_multiagent._post_proxy", side_effect=replies) as mock_post:
+                out = mcp_multiagent.call_single_provider("nvidia/fallback", "quick", "Veja sample.py")
+                self.assertEqual(out, "hello retorna 42")
+                self.assertEqual(mock_post.call_count, 2)
+
 
 if __name__ == '__main__':
     unittest.main()
