@@ -11,6 +11,7 @@ import json
 import logging
 import sqlite3
 import time
+import uuid
 import urllib.request
 import urllib.error
 from pathlib import Path
@@ -23,9 +24,9 @@ OPENCODE_CLIENT_ID = "opencode-cli"
 OPENCODE_MODELS_URL = "https://opencode.ai/zen/v1/models"
 OPENCODE_DB_PATH = Path.home() / ".local" / "share" / "opencode" / "opencode.db"
 
-OPENCODE_USER_AGENT = "opencode/latest/2.0.32/cli"
-OPENCODE_DEFAULT_SESSION_ID = "ses_eb29dc42fffeZnFojyR5IPp4cp"
-OPENCODE_DEFAULT_PROJECT_ID = "734382bca96b488f2157a4772b4c7b39762a0f18"
+OPENCODE_USER_AGENT = "opencode/latest/2.1.4/cli"
+OPENCODE_DEFAULT_SESSION_ID = f"ses_{uuid.uuid4().hex[:26]}"
+OPENCODE_DEFAULT_PROJECT_ID = f"{uuid.uuid4().hex}{uuid.uuid4().hex[:8]}"
 OPENCODE_REQUIRED_TOOLS = [
     "edit", "glob", "grep", "question", "read", "shell",
     "skill", "subagent", "webfetch", "websearch", "write", "execute"
@@ -97,7 +98,7 @@ def start_opencode_device_login() -> Dict[str, Any]:
         data=data,
         headers={
             "Content-Type": "application/json",
-            "User-Agent": "opencode/2.0.32"
+            "User-Agent": "opencode/2.1.4"
         }
     )
     
@@ -137,7 +138,7 @@ def poll_opencode_device_login(device_code: str) -> Dict[str, Any]:
         data=data,
         headers={
             "Content-Type": "application/json",
-            "User-Agent": "opencode/2.0.32"
+            "User-Agent": "opencode/2.1.4"
         }
     )
     
@@ -290,7 +291,7 @@ def update_local_opencode_db(access: str, refresh: str, email: str, org_id: str,
     if not OPENCODE_DB_PATH.exists():
         return
     try:
-        conn = sqlite3.connect(OPENCODE_DB_PATH)
+        conn = sqlite3.connect(OPENCODE_DB_PATH, timeout=5)
         cur = conn.cursor()
         cur.execute("SELECT id, value FROM credential WHERE integration_id='opencode';")
         rows = cur.fetchall()
@@ -322,7 +323,7 @@ def detect_local_opencode_credential() -> Optional[Dict[str, Any]]:
         return None
 
     try:
-        conn = sqlite3.connect(OPENCODE_DB_PATH)
+        conn = sqlite3.connect(f"file:{OPENCODE_DB_PATH}?mode=ro", uri=True, timeout=5)
         cur = conn.cursor()
         cur.execute("SELECT value FROM credential WHERE integration_id='opencode' AND active=1;")
         row = cur.fetchone()
@@ -359,7 +360,7 @@ def fetch_live_free_models() -> List[Dict[str, Any]]:
     known = {m["id"]: m for m in AVAILABLE_MODELS.get("opencode", [])}
     req = urllib.request.Request(
         OPENCODE_MODELS_URL,
-        headers={"User-Agent": "opencode/2.0.32", "Accept": "application/json"}
+        headers={"User-Agent": "opencode/2.1.4", "Accept": "application/json"}
     )
     try:
         with urllib.request.urlopen(req, timeout=10) as resp:
