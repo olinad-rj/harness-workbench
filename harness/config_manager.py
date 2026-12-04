@@ -40,6 +40,7 @@ AVAILABLE_MODELS = {
         {"id": "poolside/laguna-xs-2.1:free", "name": "Poolside Laguna XS 2.1 (131k)", "ctx": 131072, "max_out": 32768, "tier": 4}
     ],
     "opencode": [
+        # Modelos GRATUITOS descobertos via engenharia reversa (OpenCode Desktop v2.1.4)
         {"id": "opencode/big-pickle", "name": "Big Pickle Agent Coding (200k)", "ctx": 200000, "max_out": 32000, "tier": 1},
         {"id": "opencode/nemotron-3-ultra-free", "name": "Nemotron 3 Ultra Free (1M)", "ctx": 1000000, "max_out": 128000, "tier": 1},
         {"id": "opencode/longcat-2.5-preview-free", "name": "OpenCode LongCat 2.5 (1M)", "ctx": 1000000, "max_out": 131072, "tier": 1},
@@ -49,8 +50,33 @@ AVAILABLE_MODELS = {
         {"id": "opencode/nemotron-3.5-lightning-free", "name": "Nemotron 3.5 Lightning Free (262k)", "ctx": 262144, "max_out": 262144, "tier": 2},
         {"id": "opencode/deepseek-v4.1-flash-free", "name": "DeepSeek V4.1 Flash Free (200k)", "ctx": 200000, "max_out": 32000, "tier": 2},
         {"id": "opencode/mimo-v2.6-flash-free", "name": "Xiaomi MiMo V2.6 Flash Free (200k)", "ctx": 200000, "max_out": 32000, "tier": 3},
-        {"id": "opencode/glm-5.3-flash-free", "name": "GLM 5.3 Flash Free (200k)", "ctx": 200000, "max_out": 32000, "tier": 3}
-    ]
+        {"id": "opencode/glm-5.3-flash-free", "name": "GLM 5.3 Flash Free (200k)", "ctx": 200000, "max_out": 32000, "tier": 3},
+        # Free tier models (podem ter limites)
+        {"id": "opencode/gemini-4-argon", "name": "Gemini 4 Argon Free Tier (1M)", "ctx": 1000000, "max_out": 65536, "tier": 2},
+        {"id": "opencode/claude-haiku-4-5", "name": "Claude Haiku 4.5 Free Tier (200k)", "ctx": 200000, "max_out": 32000, "tier": 2},
+        {"id": "opencode/gpt-5.5-pro", "name": "GPT 5.5 Pro Free Tier (200k)", "ctx": 200000, "max_out": 32000, "tier": 2},
+        {"id": "opencode/gpt-5.5", "name": "GPT 5.5 Free Tier (200k)", "ctx": 200000, "max_out": 32000, "tier": 2},
+        {"id": "opencode/gpt-5.4-nano", "name": "GPT 5.4 Nano Free Tier (200k)", "ctx": 200000, "max_out": 32000, "tier": 2},
+        {"id": "opencode/gpt-5.4-mini", "name": "GPT 5.4 Mini Free Tier (200k)", "ctx": 200000, "max_out": 32000, "tier": 2},
+        {"id": "opencode/gpt-5.3-codex", "name": "GPT 5.3 Codex Free Tier (200k)", "ctx": 200000, "max_out": 32000, "tier": 2},
+        {"id": "opencode/gpt-5.3-codex-spark", "name": "GPT 5.3 Codex Spark Free Tier (200k)", "ctx": 200000, "max_out": 32000, "tier": 2},
+        {"id": "opencode/gemini-3.1-pro", "name": "Gemini 3.1 Pro Free Tier (200k)", "ctx": 200000, "max_out": 32000, "tier": 2},
+        {"id": "opencode/grok-build-0.1", "name": "Grok Build 0.1 Free Tier (200k)", "ctx": 200000, "max_out": 32000, "tier": 2},
+        {"id": "opencode/qwen3.6-plus", "name": "Qwen 3.6 Plus Free Tier (200k)", "ctx": 200000, "max_out": 32000, "tier": 2},
+    ],
+    "deepai": [
+        {"id": "glm-5.3-flash", "name": "GLM 5.3 Flash", "ctx": 320000, "max_out": 131072, "tier": 1},
+        {"id": "deepseek-v4.1-flash", "name": "DeepSeek V4.1 Flash 1017", "ctx": 320000, "max_out": 131072, "tier": 1},
+        {"id": "qwen-3.8-flash", "name": "Qwen 3.8 Flash", "ctx": 320000, "max_out": 128000, "tier": 1},
+        {"id": "minimax-m3.1-flash", "name": "MiniMax M3.1 Flash", "ctx": 320000, "max_out": 131072, "tier": 1},
+        {"id": "muse-ember", "name": "Muse Ember", "ctx": 320000, "max_out": 131072, "tier": 1},
+        {"id": "gpt-6-luna", "name": "GPT-6 Luna", "ctx": 320000, "max_out": 128000, "tier": 1},
+        {"id": "claude-haiku-5-5", "name": "Claude Haiku 5.5", "ctx": 95000, "max_out": 64000, "tier": 1},
+        {"id": "mimo-2.6-pro", "name": "MiMo 2.6 Pro", "ctx": 320000, "max_out": 131072, "tier": 1},
+        {"id": "inkling-2-mini", "name": "Inkling 2 Mini", "ctx": 320000, "max_out": 131072, "tier": 1},
+        {"id": "glyph-cluster", "name": "Glyph Cluster", "ctx": 256000, "max_out": 131072, "tier": 1},
+        {"id": "deepai-cyber", "name": "DeepAI Cyber", "ctx": 320000, "max_out": 131072, "tier": 1},
+    ],
 }
 
 # Manual models: NVIDIA NIM and OpenRouter accept IDs the user types in.
@@ -115,13 +141,18 @@ def discover_provider_models(
             errors[prov] = "Provedor invalido"
             continue
 
-        if prov in ("opencode", "hermes"):
+        if prov in ("opencode", "hermes", "deepai"):
             try:
                 if prov == "opencode":
                     from harness import opencode_auth as mod
-                else:
+                    live = mod.fetch_live_free_models()
+                elif prov == "hermes":
                     from harness import hermes_auth as mod
-                live = mod.fetch_live_free_models()
+                    live = mod.fetch_live_free_models()
+                else:
+                    from harness import deepai_auth as mod
+                    p_key = str(app_cfg.get("providers", {}).get("deepai", {}).get("apiKey") or "").strip()
+                    live = mod.fetch_live_free_models(api_key=p_key)
             except Exception as exc:
                 errors[prov] = str(exc)
                 continue
@@ -246,6 +277,13 @@ DEFAULT_SELECTED_MODELS = {
         "opencode/deepseek-v4.1-flash-free",
         "opencode/mimo-v2.6-flash-free",
         "opencode/glm-5.3-flash-free"
+    ],
+    "deepai": [
+        "glm-5.3-flash",
+        "deepseek-v4.1-flash",
+        "qwen-3.8-flash",
+        "minimax-m3.1-flash",
+        "claude-haiku-5-5"
     ]
 }
 
@@ -287,7 +325,8 @@ def _read_app_config() -> dict[str, Any]:
                 "nvidia": {"enabled": False, "apiKey": "", "baseUrl": "https://integrate.api.nvidia.com/v1", "selectedModels": DEFAULT_SELECTED_MODELS["nvidia"]},
                 "openrouter": {"enabled": False, "apiKey": "", "baseUrl": "https://openrouter.ai/api/v1", "selectedModels": DEFAULT_SELECTED_MODELS["openrouter"]},
                 "hermes": {"enabled": False, "authMode": "native", "apiKey": "", "baseUrl": "https://inference-api.nousresearch.com/v1", "selectedModels": DEFAULT_SELECTED_MODELS["hermes"]},
-                "opencode": {"enabled": False, "apiKey": "", "baseUrl": "https://opencode.ai/inference/openai/v1", "selectedModels": DEFAULT_SELECTED_MODELS["opencode"]}
+                "opencode": {"enabled": False, "apiKey": "", "baseUrl": "https://opencode.ai/inference/openai/v1", "selectedModels": DEFAULT_SELECTED_MODELS["opencode"], "authMode": "cloud", "sidecarPort": 0, "sidecarPassword": ""},
+                "deepai": {"enabled": False, "apiKey": "", "deviceId": "", "deviceSecret": "", "deviceIdentity": "", "baseUrl": "https://api.deepai.org/deepai_code", "selectedModels": DEFAULT_SELECTED_MODELS["deepai"]}
             },
             "superFallbackEnabled": True,
             "activeFallback": "super-fallback"
@@ -301,24 +340,34 @@ def _read_app_config() -> dict[str, Any]:
             data["superFallbackEnabled"] = True
         if "multiAgentsEnabled" not in data:
             data["multiAgentsEnabled"] = True
+        if "pcControlEnabled" not in data:
+            data["pcControlEnabled"] = False
         data.pop("godmodeEnabled", None)
         if "superFallbackOrder" not in data or not isinstance(data.get("superFallbackOrder"), list):
             data["superFallbackOrder"] = []
         provs = data.setdefault("providers", {})
-        for p in ["nvidia", "openrouter", "hermes", "opencode"]:
+        for p in ["nvidia", "openrouter", "hermes", "opencode", "deepai"]:
             p_data = provs.setdefault(p, {})
             if "selectedModels" not in p_data or not isinstance(p_data["selectedModels"], list):
                 p_data["selectedModels"] = DEFAULT_SELECTED_MODELS[p]
             if p == "opencode" and p_data.get("baseUrl") in (None, "", "https://opencode.ai/zen/v1"):
                 p_data["baseUrl"] = "https://opencode.ai/inference/openai/v1"
+            if p == "deepai" and p_data.get("baseUrl") in (None, "", "https://api.deepai.org/deepai_code/connect/"):
+                p_data["baseUrl"] = "https://api.deepai.org/deepai_code"
             if not p_data.get('apiKey') and p_data.get('token'):
                 p_data['apiKey'] = p_data['token']
             p_data.pop('token', None)
-            # Descriptografa localmente a apiKey em memória
-            if "apiKey" in p_data and isinstance(p_data["apiKey"], str):
-                p_data["apiKey"] = _decrypt_secret(p_data["apiKey"])
-            if "refreshToken" in p_data and isinstance(p_data["refreshToken"], str):
-                p_data["refreshToken"] = _decrypt_secret(p_data["refreshToken"])
+            # Novos campos sidecar
+            if "authMode" not in p_data:
+                p_data["authMode"] = "cloud"  # "cloud" ou "sidecar"
+            if "sidecarPort" not in p_data:
+                p_data["sidecarPort"] = 0
+            if "sidecarPassword" not in p_data:
+                p_data["sidecarPassword"] = ""
+            # Descriptografa localmente a apiKey e segredos em memória
+            for secret_field in ("apiKey", "refreshToken", "sidecarPassword", "deviceSecret", "deviceIdentity", "connectToken"):
+                if secret_field in p_data and isinstance(p_data[secret_field], str):
+                    p_data[secret_field] = _decrypt_secret(p_data[secret_field])
         apply_manual_models(data)
         return data
     except Exception as exc:
@@ -355,10 +404,9 @@ def save_app_config(cfg: dict[str, Any]) -> None:
     for _, p_data in provs.items():
         if isinstance(p_data, dict):
             p_data.pop("token", None)
-        if isinstance(p_data, dict) and "apiKey" in p_data and isinstance(p_data["apiKey"], str):
-            p_data["apiKey"] = _encrypt_secret(p_data["apiKey"])
-        if isinstance(p_data, dict) and "refreshToken" in p_data and isinstance(p_data["refreshToken"], str):
-            p_data["refreshToken"] = _encrypt_secret(p_data["refreshToken"])
+        for secret_field in ("apiKey", "refreshToken", "sidecarPassword", "deviceSecret", "deviceIdentity", "connectToken"):
+            if isinstance(p_data, dict) and secret_field in p_data and isinstance(p_data[secret_field], str):
+                p_data[secret_field] = _encrypt_secret(p_data[secret_field])
             
     text = json.dumps(disk_cfg, indent=2, ensure_ascii=False) + "\n"
     fd, tmp_file = tempfile.mkstemp(dir=APP_DIR, prefix="cfg.", suffix=".tmp")
@@ -462,11 +510,12 @@ def get_exposed_api_models(app_cfg: Optional[dict[str, Any]] = None) -> list[dic
 
     providers_cfg = app_cfg.get("providers", {})
     enabled_provs = [
-        p for p in ("nvidia", "openrouter", "hermes", "opencode")
-        if providers_cfg.get(p, {}).get("enabled") and providers_cfg.get(p, {}).get("apiKey")
+        p for p in ("nvidia", "openrouter", "hermes", "opencode", "deepai")
+        if providers_cfg.get(p, {}).get("enabled")
+        and (providers_cfg.get(p, {}).get("apiKey") or (p == "deepai" and providers_cfg.get(p, {}).get("deviceId")))
     ]
     # Se nenhum provedor estiver ativo ainda, expõe todos do catálogo para consulta na API
-    source_provs = enabled_provs if enabled_provs else ["nvidia", "openrouter", "hermes", "opencode"]
+    source_provs = enabled_provs if enabled_provs else ["nvidia", "openrouter", "hermes", "opencode", "deepai"]
 
     exposed: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
@@ -504,7 +553,8 @@ def get_exposed_api_models(app_cfg: Optional[dict[str, Any]] = None) -> list[dic
         "nvidia": "NVIDIA NIM",
         "openrouter": "OpenRouter Free",
         "hermes": "Nous Hermes",
-        "opencode": "OpenCode Zen"
+        "opencode": "OpenCode Zen",
+        "deepai": "DeepAI Code"
     }
     for prov in source_provs:
         sel = providers_cfg.get(prov, {}).get("selectedModels") if prov in enabled_provs else DEFAULT_SELECTED_MODELS.get(prov, [])
@@ -563,12 +613,12 @@ def get_token_usage() -> dict[str, Any]:
             "total_output_tokens": 0,
             "total_tokens": 0,
             "by_model": {},
-            "by_provider": {"nvidia": 0, "openrouter": 0, "hermes": 0, "opencode": 0}
+            "by_provider": {"nvidia": 0, "openrouter": 0, "hermes": 0, "opencode": 0, "deepai": 0}
         }
     by_prov = data.setdefault("by_provider", {})
     if "nous" in by_prov:
         by_prov["hermes"] = by_prov.get("hermes", 0) + by_prov.pop("nous")
-    for p in ("nvidia", "openrouter", "hermes", "opencode"):
+    for p in ("nvidia", "openrouter", "hermes", "opencode", "deepai"):
         by_prov.setdefault(p, 0)
     return data
 
@@ -589,7 +639,7 @@ def record_token_usage(provider: str, model: str, input_tokens: int = 0, output_
     by_prov[prov_key] = by_prov.get(prov_key, 0) + total
 
     by_mod = usage.setdefault("by_model", {})
-    clean_mod = model.removeprefix("opencode/").removeprefix("nvidia/").removeprefix("openrouter/").removeprefix("hermes/").removeprefix("nous/")
+    clean_mod = model.removeprefix("opencode/").removeprefix("nvidia/").removeprefix("openrouter/").removeprefix("hermes/").removeprefix("nous/").removeprefix("deepai/")
     if clean_mod.lower() in ("ok", "fail", "empty", "truncated", "test"):
         return usage
     mod_stats = by_mod.setdefault(clean_mod, {"input": 0, "output": 0, "total": 0, "requests": 0, "provider": prov_key})
@@ -614,7 +664,7 @@ def reset_token_usage() -> dict[str, Any]:
         "total_output_tokens": 0,
         "total_tokens": 0,
         "by_model": {},
-        "by_provider": {"nvidia": 0, "openrouter": 0, "hermes": 0, "opencode": 0}
+        "by_provider": {"nvidia": 0, "openrouter": 0, "hermes": 0, "opencode": 0, "deepai": 0}
     }
     try:
         USAGE_FILE.parent.mkdir(parents=True, exist_ok=True)
@@ -767,15 +817,44 @@ def _call_judge_proxy(alias: str, prompt: str, timeout: float = 90.0) -> dict[st
         return {"success": False, "error": str(exc)}
 
 
+def _probe_candidates_latency(candidates: list[dict[str, Any]], timeout: float = 5.0) -> dict[str, float]:
+    """Dispara ping de latência em paralelo para todos os modelos candidatos de uma só vez."""
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+    from harness.tester import test_alias
+
+    latencies: dict[str, float] = {}
+    if not candidates:
+        return latencies
+
+    def _ping(key: str) -> tuple[str, Optional[float]]:
+        try:
+            res = test_alias(key, test_prompt="OK", timeout=timeout)
+            if res.get("success"):
+                return key, float(res.get("latency") or 0.0) * 1000.0
+        except Exception:
+            pass
+        return key, None
+
+    with ThreadPoolExecutor(max_workers=min(16, len(candidates))) as pool:
+        futs = [pool.submit(_ping, c["key"]) for c in candidates]
+        for fut in as_completed(futs):
+            try:
+                k, ms = fut.result()
+                if ms is not None:
+                    latencies[k] = ms
+            except Exception:
+                pass
+    return latencies
+
+
 def smart_analyze_and_reorder_models(app_cfg: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     """
-    Usa NVIDIA NIM primeiro (ou Super Fallback) para filtrar modelos fracos/minúsculos (1B-15B)
-    e reordenar os melhores modelos gratuitos por inteligência/capacidade.
+    Puxa todos os modelos, testa latência em paralelo de uma só vez e julga tudo em lote único.
     """
     from harness.codex_sync import restart_proxy_service
 
     _ANALYZE_PROGRESS["logs"] = []
-    _set_analyze_progress(10, "1/4", "Atualizando catálogo ao vivo dos provedores...")
+    _set_analyze_progress(10, "1/4", "Puxando catálogo de todos os provedores...")
 
     if app_cfg is None:
         app_cfg = load_app_config()
@@ -790,11 +869,8 @@ def smart_analyze_and_reorder_models(app_cfg: Optional[dict[str, Any]] = None) -
     enabled_provs = [p for p, d in provs_cfg.items() if d.get("enabled") and d.get("apiKey")]
     target_provs = enabled_provs or list(AVAILABLE_MODELS.keys())
 
-    _set_analyze_progress(30, "2/4", "Pré-filtrando utilitários e checando modelos desconhecidos...")
     candidates: list[dict[str, Any]] = []
     valid_keys: set[str] = set()
-    unknown_checked = 0
-
     for prov in target_provs:
         for item in AVAILABLE_MODELS.get(prov, []):
             mid = str(item.get("id") or "").strip()
@@ -802,32 +878,41 @@ def smart_analyze_and_reorder_models(app_cfg: Optional[dict[str, Any]] = None) -
                 continue
             key = f"{prov}::{mid}"
             valid_keys.add(key)
-            hint = ""
-            if item.get("discovered") and unknown_checked < 6:
-                hint = _lookup_model_web_hint(mid)
-                unknown_checked += 1
             candidates.append({
                 "key": key,
                 "name": item.get("name", mid),
                 "ctx": item.get("ctx", 131072),
                 "max_out": item.get("max_out", 32768),
-                "hint": hint,
+                "latency_ms": None,
             })
 
     if not candidates:
         _set_analyze_progress(100, "erro", "Nenhum modelo candidato encontrado.", running=False)
         return {"success": False, "message": "Nenhum modelo candidato encontrado."}
 
+    _set_analyze_progress(30, "2/4", f"Testando latência em paralelo ({len(candidates)} modelos)...")
+    lat_map = _probe_candidates_latency(candidates, timeout=5.0)
+    if lat_map:
+        live_candidates = []
+        for c in candidates:
+            if c["key"] in lat_map:
+                c["latency_ms"] = round(lat_map[c["key"]])
+                live_candidates.append(c)
+        if live_candidates:
+            candidates = live_candidates
+            valid_keys = {c["key"] for c in candidates}
+
     lines = [
-        f"{c['key']} (ctx={c['ctx']//1024}k, out={c['max_out']//1024}k)" + (f" [{c['hint']}]" if c["hint"] else "")
+        f"{c['key']} | {c['name']} (ctx={c['ctx']//1024}k, out={c['max_out']//1024}k"
+        + (f", lat={c['latency_ms']}ms)" if c["latency_ms"] is not None else ")")
         for c in candidates
     ]
     prompt = (
         "Você é um arquiteto de LLMs avaliando apenas modelos GRATUITOS para código, raciocínio e agentes.\n"
         "Regras:\n"
         "1. REMOVA modelos pequenos/fracos (1B,1.7B,2B,3B,4B,e4b,7B,8B,9B,12B,14B,15B) e utilitários não-chat (áudio, visão CLIP, tradução, safety, PII, openrouter/free).\n"
-        "2. MANTENHA apenas modelos fortes e bem conceituados (incluindo chineses fortes: DeepSeek, Qwen, GLM, Kimi, StepFun, LongCat, MiniMax, ERNIE, MiMo).\n"
-        "3. ORDENE do MAIS PODEROSO e com MAIOR JANELA DE CONTEXTO (1º) ao menos capaz. Entre versões do mesmo modelo, priorize quem tem maior contexto (ex: 1M > 256k > 128k) e maior max_out.\n"
+        "2. MANTENHA apenas modelos fortes e bem conceituados (incluindo chineses fortes: DeepSeek, Qwen, GLM, Kimi, StepFun, LongCat, MiniMax, ERNIE, MiMo, Claude, GPT).\n"
+        "3. ORDENE do MAIS PODEROSO, com MAIOR JANELA DE CONTEXTO e MENOR LATÊNCIA (1º) ao menos capaz.\n"
         "Candidatos:\n" + "\n".join(lines) + "\n\n"
         'Retorne APENAS JSON sem texto extra: {"keep":["prov::id",...]}'
     )
@@ -839,8 +924,19 @@ def smart_analyze_and_reorder_models(app_cfg: Optional[dict[str, Any]] = None) -
             "nvidia::nvidia/nemotron-3-ultra-550b-a55b",
             "nvidia::nvidia/nemotron-3-super-120b-a12b",
         ])
+    if provs_cfg.get("deepai", {}).get("enabled") and provs_cfg.get("deepai", {}).get("apiKey"):
+        judge_aliases.extend([
+            "deepai/fallback",
+            "deepai::glm-5.3-flash",
+            "deepai::deepseek-v4.1-flash",
+        ])
     if provs_cfg.get("openrouter", {}).get("enabled") and provs_cfg.get("openrouter", {}).get("apiKey"):
-        judge_aliases.append("openrouter::nvidia/nemotron-3-ultra-550b-a55b:free")
+        judge_aliases.extend([
+            "openrouter::nvidia/nemotron-3-ultra-550b-a55b:free",
+            "openrouter/fallback",
+        ])
+    if provs_cfg.get("hermes", {}).get("enabled") and provs_cfg.get("hermes", {}).get("apiKey"):
+        judge_aliases.append("hermes/fallback")
     judge_aliases.append("super/fallback")
 
     last_err = "Nenhum provedor ativo para julgar os modelos."
@@ -848,8 +944,8 @@ def smart_analyze_and_reorder_models(app_cfg: Optional[dict[str, Any]] = None) -
     used_judge = ""
     for idx, alias in enumerate(judge_aliases):
         pct = min(85, 50 + idx * 8)
-        _set_analyze_progress(pct, "3/4", f"Consultando juiz {alias} ({len(candidates)} modelos)...")
-        res = _call_judge_proxy(alias, prompt, timeout=90.0)
+        _set_analyze_progress(pct, "3/4", f"Julgando {len(candidates)} modelos em lote ({alias})...")
+        res = _call_judge_proxy(alias, prompt, timeout=25.0)
         if res.get("success") and res.get("reply"):
             ranked_keys = _extract_judge_keys(res["reply"], valid_keys)
             if ranked_keys:

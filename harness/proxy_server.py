@@ -206,9 +206,9 @@ class ProxyRequestHandler(BaseHTTPRequestHandler):
     def _is_openai_model(self, model_name: str) -> bool:
         if not model_name:
             return False
-        if model_name.startswith("fcf-") or model_name.startswith("super/") or model_name in ("super/fallback", "super-fallback", "nvidia-fallback", "openrouter-fallback-free", "hermes-fallback", "opencode-fallback"):
+        if model_name.startswith("fcf-") or model_name.startswith("super/") or model_name in ("super/fallback", "super-fallback", "nvidia-fallback", "openrouter-fallback-free", "hermes-fallback", "opencode-fallback", "deepai-fallback"):
             return False
-        if any(model_name.startswith(p + "/") for p in ("nvidia", "openrouter", "hermes", "nous", "opencode")):
+        if any(model_name.startswith(p + "/") for p in ("nvidia", "openrouter", "hermes", "nous", "opencode", "deepai")):
             return False
         if "::" in model_name:
             return False
@@ -283,11 +283,19 @@ class ProxyRequestHandler(BaseHTTPRequestHandler):
                 except Exception:
                     pass
             elif cfg_prov_key == "opencode":
-                try:
-                    from harness.opencode_auth import ensure_valid_opencode_token
-                    api_key = ensure_valid_opencode_token(app_cfg)
-                except Exception:
-                    pass
+                # Verifica se está em modo sidecar
+                from harness.opencode_sidecar import get_opencode_status
+                opencode_status = get_opencode_status(app_cfg)
+                if opencode_status.get("authMode") == "sidecar" and opencode_status.get("sidecarPort"):
+                    # Modo sidecar: usa porta local e senha do sidecar
+                    api_key = ""  # Sidecar usa Basic Auth, não Bearer
+                else:
+                    # Modo cloud (original)
+                    try:
+                        from harness.opencode_auth import ensure_valid_opencode_token
+                        api_key = ensure_valid_opencode_token(app_cfg)
+                    except Exception:
+                        pass
             
             if not api_key:
                 continue
@@ -296,8 +304,29 @@ class ProxyRequestHandler(BaseHTTPRequestHandler):
             target_payload["model"] = model_id.removeprefix("opencode/") if prov == "opencode" else model_id
             # Não injeta limite arbitrário de max_tokens se o cliente não especificou;
             # deixa o modelo usar sua capacidade máxima real de contexto/geração.
-            base = app_cfg.get('providers', {}).get(cfg_prov_key, {}).get('baseUrl')
-            endpoint = base.rstrip('/') + '/chat/completions' if base else PROVIDER_ENDPOINTS[prov]
+            
+            # Determina endpoint baseado no modo (sidecar vs cloud)
+            opencode_status = {}
+            if prov == "opencode":
+                from harness.opencode_sidecar import get_opencode_status
+                opencode_status = get_opencode_status(app_cfg)
+            if prov == "opencode" and opencode_status.get("authMode") == "sidecar" and opencode_status.get("sidecarPort"):
+                # Modo sidecar: endpoint local com session_id
+                session_id = app_cfg.get("providers", {}).get("opencode", {}).get("sessionId", "")
+                if not session_id:
+                    # Tenta obter session_id do status
+                    from harness.opencode_sidecar import get_opencode_status
+                    status = get_opencode_status(app_cfg)
+                    session_id = status.get("sessionId", "")
+                if session_id:
+                    endpoint = f"http://127.0.0.1:{opencode_status.get('sidecarPort')}/api/session/{session_id}/prompt"
+                else:
+                    # Fallback para cloud se não tem session_id
+                    base = app_cfg.get('providers', {}).get(cfg_prov_key, {}).get('baseUrl')
+                    endpoint = base.rstrip('/') + '/chat/completions' if base else PROVIDER_ENDPOINTS[prov]
+            else:
+                base = app_cfg.get('providers', {}).get(cfg_prov_key, {}).get('baseUrl')
+                endpoint = base.rstrip('/') + '/chat/completions' if base else PROVIDER_ENDPOINTS[prov]
 
             success = self._forward_chat_request(
                 endpoint=endpoint,
@@ -350,11 +379,19 @@ class ProxyRequestHandler(BaseHTTPRequestHandler):
                 except Exception:
                     pass
             elif cfg_prov_key == "opencode":
-                try:
-                    from harness.opencode_auth import ensure_valid_opencode_token
-                    api_key = ensure_valid_opencode_token(app_cfg)
-                except Exception:
-                    pass
+                # Verifica se está em modo sidecar
+                from harness.opencode_sidecar import get_opencode_status
+                opencode_status = get_opencode_status(app_cfg)
+                if opencode_status.get("authMode") == "sidecar" and opencode_status.get("sidecarPort"):
+                    # Modo sidecar: usa porta local e senha do sidecar
+                    api_key = ""  # Sidecar usa Basic Auth, não Bearer
+                else:
+                    # Modo cloud (original)
+                    try:
+                        from harness.opencode_auth import ensure_valid_opencode_token
+                        api_key = ensure_valid_opencode_token(app_cfg)
+                    except Exception:
+                        pass
 
             if not api_key:
                 continue
@@ -379,8 +416,28 @@ class ProxyRequestHandler(BaseHTTPRequestHandler):
             max_out = payload.get("max_tokens") or payload.get("max_output_tokens")
             chat_payload["max_tokens"] = max_out if max_out is not None else 8192
 
-            base = app_cfg.get('providers', {}).get(cfg_prov_key, {}).get('baseUrl')
-            endpoint = base.rstrip('/') + '/chat/completions' if base else PROVIDER_ENDPOINTS[prov]
+            # Determina endpoint baseado no modo (sidecar vs cloud)
+            opencode_status = {}
+            if prov == "opencode":
+                from harness.opencode_sidecar import get_opencode_status
+                opencode_status = get_opencode_status(app_cfg)
+            if prov == "opencode" and opencode_status.get("authMode") == "sidecar" and opencode_status.get("sidecarPort"):
+                # Modo sidecar: endpoint local com session_id
+                session_id = app_cfg.get("providers", {}).get("opencode", {}).get("sessionId", "")
+                if not session_id:
+                    # Tenta obter session_id do status
+                    from harness.opencode_sidecar import get_opencode_status
+                    status = get_opencode_status(app_cfg)
+                    session_id = status.get("sessionId", "")
+                if session_id:
+                    endpoint = f"http://127.0.0.1:{opencode_status.get('sidecarPort')}/api/session/{session_id}/prompt"
+                else:
+                    # Fallback para cloud se não tem session_id
+                    base = app_cfg.get('providers', {}).get(cfg_prov_key, {}).get('baseUrl')
+                    endpoint = base.rstrip('/') + '/chat/completions' if base else PROVIDER_ENDPOINTS[prov]
+            else:
+                base = app_cfg.get('providers', {}).get(cfg_prov_key, {}).get('baseUrl')
+                endpoint = base.rstrip('/') + '/chat/completions' if base else PROVIDER_ENDPOINTS[prov]
 
             success = self._forward_responses_bridge(
                 endpoint=endpoint,

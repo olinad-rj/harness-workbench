@@ -43,14 +43,14 @@ def atomic_write(path, text):
 def safe_write_json(path, data):
     atomic_write(path, json.dumps(data, indent=2, ensure_ascii=False) + '\n')
 
-def _resolve_mcp_command() -> tuple[Path, str]:
-    """Resolve executável e argumento do MCP (funciona com Python instalado ou 100% standalone via .exe --mcp)."""
+def _resolve_mcp_command(script_name: str = "mcp_multiagent.py", frozen_flag: str = "--mcp") -> tuple[Path, str]:
+    """Resolve executável e argumento do MCP (funciona com Python instalado ou 100% standalone via .exe)."""
     APP_DIR.mkdir(parents=True, exist_ok=True)
-    persisted_mcp = APP_DIR / "mcp_multiagent.py"
+    persisted_mcp = APP_DIR / script_name
     
-    # Extrai o script mcp_multiagent.py para ~/.free-codex-fallback se existir no bundle
+    # Extrai o script MCP para ~/.free-codex-fallback se existir no bundle
     base_dir = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[1]))
-    bundled_mcp = base_dir / "mcp_multiagent.py"
+    bundled_mcp = base_dir / script_name
     try:
         if bundled_mcp.exists():
             shutil.copyfile(bundled_mcp, persisted_mcp)
@@ -58,7 +58,7 @@ def _resolve_mcp_command() -> tuple[Path, str]:
         pass
 
     python_exe = Path(sys.executable).resolve()
-    script_target = str(persisted_mcp if persisted_mcp.exists() else Path(__file__).resolve().parents[1] / "mcp_multiagent.py")
+    script_target = str(persisted_mcp if persisted_mcp.exists() else Path(__file__).resolve().parents[1] / script_name)
     if not getattr(sys, "frozen", False):
         if python_exe.name.lower() == "pythonw.exe":
             py_console = python_exe.with_name("python.exe")
@@ -79,7 +79,7 @@ def _resolve_mcp_command() -> tuple[Path, str]:
         return Path(py_cand).resolve(), str(persisted_mcp)
 
     if getattr(sys, "frozen", False):
-        return python_exe, "--mcp"
+        return python_exe, frozen_flag
     return python_exe, script_target
 
 def proxy_health():
@@ -173,7 +173,8 @@ def build_codex_catalog():
         'nvidia': 'NVIDIA NIM • Fallback',
         'openrouter': 'OpenRouter Free • Fallback',
         'hermes': 'Nous Hermes • Fallback',
-        'opencode': 'OpenCode Zen • Fallback'
+        'opencode': 'OpenCode Zen • Fallback',
+        'deepai': 'DeepAI Code • Fallback',
     }
     aliases += [(p + '/fallback', names[p]) for p in enabled]
 
@@ -256,7 +257,7 @@ def sync_native_codex():
     with _lock:
         try:
             catalog = build_codex_catalog()
-            fcf_list = [m for m in catalog['models'] if m.get('slug', '').startswith(('fcf-', 'super/', 'nvidia/', 'hermes/', 'openrouter/', 'opencode/'))]
+            fcf_list = [m for m in catalog['models'] if m.get('slug', '').startswith(('fcf-', 'super/', 'nvidia/', 'hermes/', 'openrouter/', 'opencode/', 'deepai/'))]
             if not fcf_list:
                 return restore_native_codex()
 
@@ -281,13 +282,21 @@ def sync_native_codex():
             
             cfg = load_app_config()
             multi_enabled = cfg.get("multiAgentsEnabled", True)
-            python_exe, mcp_script = _resolve_mcp_command()
+            pc_enabled = cfg.get("pcControlEnabled", False)
+            python_exe, mcp_script = _resolve_mcp_command("mcp_multiagent.py", "--mcp")
+            pc_exe, pc_script = _resolve_mcp_command("mcp_pc_control.py", "--mcp-pc")
 
+            mcp_sections = []
             if multi_enabled:
                 py_cmd = json.dumps(str(python_exe))
                 py_arg = json.dumps(str(mcp_script))
-                mcp_block = f"\n\n{BEGIN}\n[mcp_servers.fcf_multiagent]\ncommand = {py_cmd}\nargs = [{py_arg}]\ntype = \"stdio\"\nstartup_timeout_sec = 120\ntool_timeout_sec = 300\n{END}\n"
-                cleaned_content = cleaned_content.rstrip() + mcp_block
+                mcp_sections.append(f"[mcp_servers.fcf_multiagent]\ncommand = {py_cmd}\nargs = [{py_arg}]\ntype = \"stdio\"\nstartup_timeout_sec = 120\ntool_timeout_sec = 300")
+            if pc_enabled:
+                pc_cmd = json.dumps(str(pc_exe))
+                pc_arg = json.dumps(str(pc_script))
+                mcp_sections.append(f"[mcp_servers.fcf_pc_control]\ncommand = {pc_cmd}\nargs = [{pc_arg}]\ntype = \"stdio\"\nstartup_timeout_sec = 60\ntool_timeout_sec = 120")
+            if mcp_sections:
+                cleaned_content = cleaned_content.rstrip() + f"\n\n{BEGIN}\n" + "\n\n".join(mcp_sections) + f"\n{END}\n"
 
             updated = set_root(cleaned_content, values)
             tomllib.loads(updated)
@@ -388,21 +397,26 @@ def sync_deepseek_harness():
     dsh_dir.mkdir(parents=True, exist_ok=True)
     ensure_dsh_local_credential(dsh_dir)
 
-    python_exe, mcp_script = _resolve_mcp_command()
+    python_exe, mcp_script = _resolve_mcp_command("mcp_multiagent.py", "--mcp")
+    pc_exe, pc_script = _resolve_mcp_command("mcp_pc_control.py", "--mcp-pc")
     cfg = load_app_config()
     multi_enabled = cfg.get("multiAgentsEnabled", True)
+    pc_enabled = cfg.get("pcControlEnabled", False)
 
-    # 2. Configura ou remove o MCP Multi-Agente em ~/.dsh/cordis.patch.yml
+    # 2. Configura ou remove os MCPs em ~/.dsh/cordis.patch.yml
     errors = []
     global_patch = dsh_dir / "cordis.patch.yml"
     try:
         content = global_patch.read_text(encoding="utf-8") if global_patch.exists() else ""
         if "fcf-multiagent" in content:
             content = re.sub(r'(?ms)^\s*-\s*id:\s*fcf-multiagent\b.*?(?=(?:^\s*-\s*id:|\Z))', '', content)
+        if "fcf-pc-control" in content:
+            content = re.sub(r'(?ms)^\s*-\s*id:\s*fcf-pc-control\b.*?(?=(?:^\s*-\s*id:|\Z))', '', content)
+        entries = []
         if multi_enabled:
             py_cmd = str(python_exe).replace("\\", "/")
             py_arg = str(mcp_script).replace("\\", "/")
-            mcp_entry = (
+            entries.append(
                 "    - id: fcf-multiagent\n"
                 "      name: \"@deepseek-ai/dsh-mcp-client\"\n"
                 "      config:\n"
@@ -412,10 +426,25 @@ def sync_deepseek_harness():
                 "        args:\n"
                 f"          - \"{py_arg}\"\n"
             )
+        if pc_enabled:
+            pc_cmd = str(pc_exe).replace("\\", "/")
+            pc_arg = str(pc_script).replace("\\", "/")
+            entries.append(
+                "    - id: fcf-pc-control\n"
+                "      name: \"@deepseek-ai/dsh-mcp-client\"\n"
+                "      config:\n"
+                "        serverName: fcf_pc_control\n"
+                "        transport: stdio\n"
+                f"        command: \"{pc_cmd}\"\n"
+                "        args:\n"
+                f"          - \"{pc_arg}\"\n"
+            )
+        if entries:
+            joined = "".join(entries)
             if "- insert:" in content:
-                content = re.sub(r'^-\s*insert:\s*\r?\n', f"- insert:\n{mcp_entry}", content, count=1, flags=re.M)
+                content = re.sub(r'^-\s*insert:\s*\r?\n', f"- insert:\n{joined}", content, count=1, flags=re.M)
             else:
-                content = f"- insert:\n{mcp_entry}\n" + content.lstrip()
+                content = f"- insert:\n{joined}\n" + content.lstrip()
         global_patch.write_text(content, encoding="utf-8")
     except Exception as exc:
         errors.append(f"MCP global: {exc}")

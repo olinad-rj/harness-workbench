@@ -130,12 +130,30 @@
             <span class="prov-logo"><img src="provider-icons/opencode-violet.svg" alt="" /></span>
             <div class="btn-row-info">
               <span class="btn-row-title">OpenCode Free (Zen)</span>
-              <span class="btn-row-sub" id="subOpenCode">Carregando modelos...</span>
+              <span class="btn-row-sub" id="subOpenCode">OAuth indisponível no momento</span>
             </div>
           </div>
           <div class="btn-row-trail" data-stop>
-            <label class="switch-wrap" title="Ligar/Desligar OpenCode">
-              <input type="checkbox" id="switchOpenCode" data-change-action="toggleProviderSwitch" data-args='["opencode"]' />
+            <label class="switch-wrap" title="OpenCode OAuth indisponível">
+              <input type="checkbox" id="switchOpenCode" disabled data-change-action="toggleProviderSwitch" data-args='["opencode"]' />
+              <span class="switch-slider"></span>
+            </label>
+            <svg class="chevron-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 18l6-6-6-6"/></svg>
+          </div>
+        </div>
+
+        <!-- 5. DeepAI Code Free -->
+        <div class="btn-row prov-deepai" role="button" tabindex="0" data-key-activate data-action="openModal" data-args='["modalDeepAI"]'>
+          <div class="btn-row-main">
+            <span class="prov-logo"><img src="provider-icons/deepai-cyan.svg" alt="" /></span>
+            <div class="btn-row-info">
+              <span class="btn-row-title">DeepAI Code Free</span>
+              <span class="btn-row-sub" id="subDeepAI">Carregando modelos...</span>
+            </div>
+          </div>
+          <div class="btn-row-trail" data-stop>
+            <label class="switch-wrap" title="Ligar/Desligar DeepAI Code">
+              <input type="checkbox" id="switchDeepAI" data-change-action="toggleProviderSwitch" data-args='["deepai"]' />
               <span class="switch-slider"></span>
             </label>
             <svg class="chevron-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 18l6-6-6-6"/></svg>
@@ -186,6 +204,26 @@
               <span class="switch-slider"></span>
             </label>
             <svg class="chevron-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 18l6-6-6-6"/></svg>
+          </div>
+        </div>
+
+        <!-- 7. PC Control (MCP) -->
+        <div class="btn-row">
+          <div class="btn-row-main">
+            <div class="geo-indicator">
+              <div class="geo-shape diamond deepai"></div>
+            </div>
+            <div class="btn-row-info">
+              <span class="btn-row-title">Controle do PC (MCP)</span>
+              <span class="btn-row-sub" id="subPcControl">Desligado (perigoso)</span>
+            </div>
+          </div>
+          <div class="btn-row-trail" data-stop>
+            <label class="switch-wrap" title="Permitir que os modelos executem comandos e editem arquivos no PC via MCP">
+              <input type="checkbox" id="switchPcControl" data-change-action="togglePcControlSwitch" data-args='[]' />
+              <span class="switch-slider"></span>
+            </label>
+            <span class="chevron-icon" aria-hidden="true"></span>
           </div>
         </div>
 
@@ -408,12 +446,12 @@
 
         <div class="stack-gap-10-mb" id="opencodeAuthBox">
           <div class="card-center">
-            <p class="text-body-mb">Autentique no console oficial da <b>OpenCode</b> via Web OAuth:</p>
+            <p class="text-body-mb">OAuth do <b>OpenCode</b> está indisponível no momento.</p>
             <div class="row-gap-6">
-              <button class="btn-ctrl btn-ctrl-primary btn-grow-2" id="btnStartOpenCodeFlow" data-action="startOpenCodeDeviceFlow" data-args='[]'>
-                Conectar via Web OAuth
+              <button class="btn-ctrl btn-ctrl-primary btn-grow-2" id="btnStartOpenCodeFlow" disabled data-action="startOpenCodeDeviceFlow" data-args='[]'>
+                OAuth Indisponível
               </button>
-              <button class="btn-ctrl btn-grow-pad" title="Detectar credencial local do banco SQLite ~/.local/share/opencode" data-action="detectOpenCodeCredentials" data-args='[]'>
+              <button class="btn-ctrl btn-grow-pad" disabled title="OpenCode OAuth indisponível no momento" data-action="detectOpenCodeCredentials" data-args='[]'>
                 App local
               </button>
             </div>
@@ -452,6 +490,77 @@
         <div class="mt-6">
           <p class="modal-desc mb-4">Ou insira o token / chave manualmente:</p>
           <input type="password" id="inputOpenCode" class="input-field" placeholder="Cole o token ou API Key..." />
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: DeepAI Code Free -->
+  <div class="modal-overlay" id="modalDeepAI" data-action="handleBackdrop" data-pass-event data-args='["modalDeepAI"]'>
+    <div class="modal-box">
+      <div class="modal-header">
+        <div class="modal-title-group">
+          <div class="geo-indicator">
+            <div class="geo-shape diamond deepai"></div>
+          </div>
+          <span class="modal-title">Configurar DeepAI Code</span>
+        </div>
+        <button class="modal-close" data-action="closeModal" data-args='["modalDeepAI"]'><svg class="x-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+      </div>
+      <div class="modal-body">
+        <div class="panel-deepai" id="deepaiConnectedBox" hidden>
+          <div class="row-between">
+            <div class="row-center-gap-8">
+              <span class="pulse-dot swatch-deepai"></span>
+              <span class="text-deepai" id="deepaiConnectedLabel">Dispositivo DeepAI Code conectado</span>
+            </div>
+            <button class="btn-ctrl btn-compact" data-action="startDeepAIDeviceFlow" data-args='[]'>Reconectar</button>
+          </div>
+          <p class="text-caption-mt" id="deepaiConnectedSub">Identidade Ed25519/X25519 registrada.</p>
+        </div>
+
+        <div class="stack-gap-10-mb" id="deepaiAuthBox">
+          <div class="card-center">
+            <p class="text-body-mb">Autentique na sua conta oficial do <b>DeepAI Code</b> via Web OAuth:</p>
+            <div class="row-gap-6">
+              <button class="btn-ctrl btn-ctrl-primary btn-grow-2" id="btnStartDeepAIFlow" data-action="startDeepAIDeviceFlow" data-args='[]'>
+                Conectar com DeepAI Code
+              </button>
+              <button class="btn-ctrl btn-grow-pad" title="Importar identidade e token locais de %APPDATA%\\deepai-code-v2" data-action="detectDeepAICredentials" data-args='[]'>
+                App local
+              </button>
+            </div>
+          </div>
+
+          <div class="panel-device" id="deepaiDeviceCard" hidden>
+            <p class="text-caption-mb">Conclua o login na aba do navegador que foi aberta:</p>
+            <div class="row-gap-8-mb">
+              <button class="btn-ctrl btn-ctrl-primary btn-grow" data-action="openDeepAIVerificationUrl" data-args='[]'>Abrir Página de Login</button>
+              <button class="btn-ctrl" data-action="cancelDeepAILogin" data-args='[]'>Cancelar</button>
+            </div>
+            <p class="status-deepai" id="deepaiPollStatus">
+              ⏳ Aguardando login no navegador...
+            </p>
+          </div>
+        </div>
+
+        <div class="models-section">
+          <div class="row-between-mb">
+            <span class="models-section-label">Modelos Free &amp; Teste Individual:</span>
+            <button class="btn-ctrl btn-tiny" data-action="syncDeepAILiveModels" data-args='[]'>Puxar da API</button>
+          </div>
+          <div class="models-list" id="modelsDeepAI"></div>
+        </div>
+
+        <div class="modal-actions">
+          <button class="btn-ctrl btn-ctrl-primary" data-action="saveProvider" data-args='["deepai"]'>Salvar Chave / Token</button>
+          <button class="btn-ctrl" data-action="testProviderBatch" data-args='["deepai"]'>Testar Todos</button>
+          <button class="btn-ctrl" data-action="discoverModelsFor" data-args='["deepai"]'>Detectar Novos</button>
+        </div>
+
+        <div class="mt-6">
+          <p class="modal-desc mb-4">Ou insira a API Key / token manualmente:</p>
+          <input type="password" id="inputDeepAI" class="input-field" placeholder="Cole a API Key ou token..." />
         </div>
       </div>
     </div>

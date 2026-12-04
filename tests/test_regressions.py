@@ -958,6 +958,7 @@ class CodexSubagentAndBridgeTests(unittest.TestCase):
         try:
             with (
                 patch("harness.config_manager.discover_provider_models", return_value={"success": True, "totalAdded": 0}),
+                patch("harness.config_manager._probe_candidates_latency", return_value={}),
                 patch("harness.codex_sync.restart_proxy_service", return_value=(True, "ok")),
                 patch("harness.config_manager._call_judge_proxy", side_effect=fake_judge),
                 patch("harness.config_manager.save_app_config") as mock_save,
@@ -1012,6 +1013,85 @@ class CodexSubagentAndBridgeTests(unittest.TestCase):
                 out = mcp_multiagent.call_single_provider("nvidia/fallback", "quick", "Veja sample.py")
                 self.assertEqual(out, "hello retorna 42")
                 self.assertEqual(mock_post.call_count, 2)
+
+
+class DeepAIAuthTests(unittest.TestCase):
+    def test_identity_and_request_proof_signature(self):
+        from harness import deepai_auth
+        ident = deepai_auth.create_device_identity()
+        pub = deepai_auth.get_public_keys(ident)
+        self.assertTrue(pub["signing_key"])
+        self.assertTrue(pub["exchange_key"])
+
+        proof = deepai_auth.request_proof(ident, "POST", "/deepai_code/connect/enroll/", "{}", device_id="12345678-1234-1234-1234-1234567890ab")
+        self.assertEqual(proof["X-DeepAI-Device"], "12345678-1234-1234-1234-1234567890ab")
+        self.assertTrue(proof["X-DeepAI-Time"].isdigit())
+        self.assertTrue(proof["X-DeepAI-Nonce"])
+        self.assertTrue(proof["X-DeepAI-Signature"])
+
+    def test_pkce_oauth_callback_and_exchange_hides_secrets(self):
+        import urllib.request
+        from harness import deepai_auth
+        from app_webview import AppAPI
+
+        deepai_auth.cancel_deepai_device_login()
+        exchange_resp = {
+            "api_key": "deepai-secret-api-key",
+            "connect_token": "dc_" + ("A" * 43),
+            "connect_expires_at": "2026-12-31T23:59:59Z",
+            "account_id": "12345",
+            "username": "danilo",
+            "is_pro": False,
+        }
+
+        cfg = {"providers": {}}
+        with (
+            patch("harness.deepai_auth._post_json", return_value=exchange_resp) as mock_post,
+            patch("webbrowser.open"),
+            patch("app_webview.load_app_config", return_value=cfg),
+            patch("app_webview.save_app_config") as mock_save,
+            patch("app_webview._sync_all", return_value=(True, "ok")),
+        ):
+            api = AppAPI()
+            start = api.start_deepai_device_login()
+            self.assertTrue(start["success"])
+            state_param = start["enrollment_id"]
+            port = start["port"]
+            self.assertIn("code_challenge_method=S256", start["verification_uri_complete"])
+            self.assertIn("https://api.deepai.org/deepai_code/desktop_auth/", start["verification_uri_complete"])
+
+            # Simula o callback do navegador em 127.0.0.1:<port>
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/?code=auth-code-99&state={state_param}", timeout=5) as resp:
+                self.assertEqual(resp.status, 200)
+
+            mock_post.assert_called_once()
+            poll = api.poll_deepai_device_login(state_param)
+            self.assertEqual(poll["status"], "completed")
+            self.assertEqual(poll["username"], "danilo")
+            mock_save.assert_called_once()
+
+            state = api.get_state()
+            serialized = json.dumps(state)
+            self.assertNotIn("deepai-secret-api-key", serialized)
+            self.assertNotIn("dc_" + ("A" * 43), serialized)
+            self.assertTrue(state["providers"]["deepai"]["hasKey"])
+            self.assertTrue(state["providers"]["deepai"]["hasToken"])
+            self.assertEqual(state["providers"]["deepai"]["username"], "danilo")
+
+    def test_pc_control_mcp_respects_toggle_and_executes_when_enabled(self):
+        import mcp_pc_control
+        with tempfile.TemporaryDirectory() as td:
+            target_file = Path(td) / "hello.txt"
+            with patch("mcp_pc_control._is_pc_control_enabled", return_value=False):
+                blocked = mcp_pc_control._exec_tool("write_file", {"path": str(target_file), "content": "oi"})
+                self.assertIn("desativado", blocked)
+                self.assertFalse(target_file.exists())
+
+            with patch("mcp_pc_control._is_pc_control_enabled", return_value=True):
+                res = mcp_pc_control._exec_tool("write_file", {"path": str(target_file), "content": "oi\nlinha2"})
+                self.assertIn("OK:", res)
+                self.assertIn("1: oi", mcp_pc_control._exec_tool("read_file", {"path": str(target_file)}))
+                self.assertIn("hello.txt", mcp_pc_control._exec_tool("list_dir", {"path": td}))
 
 
 if __name__ == '__main__':

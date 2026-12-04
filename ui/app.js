@@ -16,9 +16,9 @@ function actionArgs(el) {
 }
 
 document.addEventListener("click", (e) => {
-  if (e.target.closest("[data-stop]")) return;
   const el = e.target.closest("[data-action]");
   if (!el) return;
+  if (e.target.closest("[data-stop]") && !el.closest("[data-stop]")) return;
   const args = actionArgs(el);
   if ("passEvent" in el.dataset) args.unshift(e);
   callAction(el.dataset.action, args);
@@ -95,7 +95,8 @@ document.addEventListener("keydown", (e) => {
       nvidia: "#76B900",     // NVIDIA green
       openrouter: "#8C8EFF", // OpenRouter indigo (ink)
       hermes: "#F59E0B",     // Nous Hermes amber
-      opencode: "#A78BFA"    // OpenCode violet (ink)
+      opencode: "#A78BFA",   // OpenCode violet (ink)
+      deepai: "#22D3EE"      // DeepAI Code cyan
     };
 
     function renderSuperOrderList(chain) {
@@ -691,6 +692,12 @@ document.addEventListener("keydown", (e) => {
        ========================================================================== */
 
     async function toggleProviderSwitch(prov, isChecked) {
+      if (prov === "opencode") {
+        const sw = document.getElementById("switchOpenCode");
+        if (sw) sw.checked = false;
+        setConsole("OAuth do OpenCode está indisponível no momento.", "err");
+        return;
+      }
       if (isChecked) {
         const state = await window.pywebview.api.get_state();
         const pData = (state.providers || {})[prov] || {};
@@ -699,12 +706,13 @@ document.addEventListener("keydown", (e) => {
             'nvidia': 'switchNvidia',
             'openrouter': 'switchOpenRouter',
             'hermes': 'switchHermes',
-            'opencode': 'switchOpenCode'
+            'opencode': 'switchOpenCode',
+            'deepai': 'switchDeepAI'
           };
           const sw = document.getElementById(swMap[prov]);
           if (sw) sw.checked = false;
           setConsole(`Insira a chave/token do ${prov} antes de ativá-lo!`, "err");
-          const modalMap = { 'nvidia': 'modalNvidia', 'openrouter': 'modalOpenRouter', 'hermes': 'modalHermes', 'opencode': 'modalOpenCode' };
+          const modalMap = { 'nvidia': 'modalNvidia', 'openrouter': 'modalOpenRouter', 'hermes': 'modalHermes', 'opencode': 'modalOpenCode', 'deepai': 'modalDeepAI' };
           if (modalMap[prov]) openModal(modalMap[prov]);
           return;
         }
@@ -738,6 +746,17 @@ document.addEventListener("keydown", (e) => {
         refreshState();
       } else {
         setConsole("Erro ao alternar Multi-Agents: " + (res ? res.message : "desconhecido"), "err");
+      }
+    }
+
+    async function togglePcControlSwitch(isChecked) {
+      setConsole(`${isChecked ? 'Ativando' : 'Desativando'} Controle do PC (MCP)...`, "normal");
+      const res = await window.pywebview.api.toggle_pc_control(isChecked);
+      if (res && res.success) {
+        setConsole(res.message, isChecked ? "ok" : "normal");
+        refreshState();
+      } else {
+        setConsole("Erro ao alternar Controle do PC: " + (res ? res.message : "desconhecido"), "err");
       }
     }
 
@@ -815,7 +834,7 @@ document.addEventListener("keydown", (e) => {
       const key = chain.slice(0, 5).map(t => t.provider + ":" + t.name).join("|") + "#" + chain.length;
       if (key === lastChainKey) return;
       lastChainKey = key;
-      const names = { nvidia: "NVIDIA", openrouter: "OpenRouter", hermes: "Hermes", opencode: "OpenCode" };
+      const names = { nvidia: "NVIDIA", openrouter: "OpenRouter", hermes: "Hermes", opencode: "OpenCode", deepai: "DeepAI" };
       strip.textContent = "";
       chain.slice(0, 5).forEach((t, i) => {
         const chip = document.createElement("span");
@@ -884,32 +903,59 @@ document.addEventListener("keydown", (e) => {
         document.getElementById("subHermes").innerText = `${hmSelected.length} modelos selecionados`;
         renderCheckboxes("modelsHermes", "hermes", catalog.hermes, hmSelected);
 
-        // 4. OpenCode Free (Zen)
+        // 4. OpenCode Free (Zen) — desabilitado (OAuth indisponível)
         const oc = state.providers.opencode || {};
         const swOc = document.getElementById("switchOpenCode");
         const iOc = document.getElementById("inputOpenCode");
         const ocSelected = oc.selectedModels || [];
-        if (swOc) swOc.checked = Boolean(oc.enabled && oc.hasKey);
-        if (iOc) iOc.placeholder = oc.hasKey ? "Token ativo; cole outro para substituir" : "Cole o token OpenCode";
+        if (swOc) {
+          swOc.checked = false;
+          swOc.disabled = true;
+        }
+        if (iOc) iOc.placeholder = "OAuth indisponível; cole um token manual se possuir";
         
         const ocConnBox = document.getElementById("opencodeConnectedBox");
         const ocAuthBox = document.getElementById("opencodeAuthBox");
-        const ocConnLabel = document.getElementById("opencodeConnectedLabel");
         if (ocConnBox && ocAuthBox) {
-          if (oc.hasKey) {
-            ocConnBox.style.display = "block";
-            ocAuthBox.style.display = "none";
-            if (ocConnLabel && oc.email) {
-              ocConnLabel.innerText = `Conectado: ${oc.email}`;
-            }
-          } else {
-            ocConnBox.style.display = "none";
-            ocAuthBox.style.display = "flex";
-          }
+          ocConnBox.style.display = "none";
+          ocAuthBox.style.display = "flex";
         }
         const subOc = document.getElementById("subOpenCode");
-        if (subOc) subOc.innerText = `${ocSelected.length} modelos selecionados`;
+        if (subOc) subOc.innerText = "OAuth indisponível no momento";
         renderCheckboxes("modelsOpenCode", "opencode", catalog.opencode, ocSelected);
+
+        // 4b. DeepAI Code Free
+        const da = state.providers.deepai || {};
+        const swDa = document.getElementById("switchDeepAI");
+        const iDa = document.getElementById("inputDeepAI");
+        const daSelected = da.selectedModels || [];
+        if (swDa) swDa.checked = Boolean(da.enabled && da.hasKey);
+        if (iDa) iDa.placeholder = da.hasToken ? "Token dc_ ativo; cole outro para substituir" : "Cole o token dc_...";
+
+        const daConnBox = document.getElementById("deepaiConnectedBox");
+        const daAuthBox = document.getElementById("deepaiAuthBox");
+        const daConnLabel = document.getElementById("deepaiConnectedLabel");
+        const daConnSub = document.getElementById("deepaiConnectedSub");
+        if (daConnBox && daAuthBox) {
+          if (da.hasKey) {
+            daConnBox.style.display = "block";
+            daAuthBox.style.display = "none";
+            if (daConnLabel) {
+              daConnLabel.innerText = da.username ? `Conectado: ${da.username}` : "DeepAI Code conectado";
+            }
+            if (daConnSub) {
+              daConnSub.innerText = da.hasToken
+                ? "Autenticado via OAuth PKCE."
+                : "Dispositivo registrado.";
+            }
+          } else {
+            daConnBox.style.display = "none";
+            daAuthBox.style.display = "flex";
+          }
+        }
+        const subDa = document.getElementById("subDeepAI");
+        if (subDa) subDa.innerText = `${daSelected.length} modelos selecionados`;
+        renderCheckboxes("modelsDeepAI", "deepai", catalog.deepai, daSelected);
 
         // 5. Super Fallback
         const swSuper = document.getElementById("switchSuper");
@@ -933,6 +979,16 @@ document.addEventListener("keydown", (e) => {
           subMulti.classList.toggle("is-on", isMulti);
         }
 
+        // 7. PC Control (MCP)
+        const isPc = Boolean(state.pcControlEnabled);
+        const swPc = document.getElementById("switchPcControl");
+        if (swPc) swPc.checked = isPc;
+        const subPc = document.getElementById("subPcControl");
+        if (subPc) {
+          subPc.innerText = isPc ? "Ativo no Harness e Codex" : "Desligado (perigoso)";
+          subPc.classList.toggle("is-on", isPc);
+        }
+
         // Render Data Visualizations in the right pane
         renderDataVisualizations(state);
 
@@ -949,13 +1005,14 @@ document.addEventListener("keydown", (e) => {
       if (prov === "nvidia") key = document.getElementById("inputNvidia").value.trim();
       if (prov === "openrouter") key = document.getElementById("inputOpenRouter").value.trim();
       if (prov === "opencode") key = document.getElementById("inputOpenCode").value.trim();
+      if (prov === "deepai") key = document.getElementById("inputDeepAI").value.trim();
       if (!key) { setConsole("Cole uma chave para salvar. Use o switch para desativar.", "err"); return; }
 
       const res = await window.pywebview.api.save_key(prov, key);
       if (res.success) {
         setConsole("Provedor " + prov + " salvo e sincronizado.", "ok");
         refreshState();
-        const modalToClose = prov === 'nvidia' ? 'modalNvidia' : (prov === 'openrouter' ? 'modalOpenRouter' : 'modalOpenCode');
+        const modalToClose = prov === 'nvidia' ? 'modalNvidia' : (prov === 'openrouter' ? 'modalOpenRouter' : (prov === 'deepai' ? 'modalDeepAI' : 'modalOpenCode'));
         closeModal(modalToClose);
       } else {
         setConsole("Erro: " + res.message, "err");
@@ -1058,46 +1115,8 @@ document.addEventListener("keydown", (e) => {
     let currentOpenCodeVerifyUrl = null;
 
     async function startOpenCodeDeviceFlow() {
-      const btn = document.getElementById("btnStartOpenCodeFlow");
-      if (btn) {
-        btn.disabled = true;
-        btn.innerText = "Conectando ao console OpenCode...";
-      }
-      setConsole("Iniciando login Web OAuth no console OpenCode...", "normal");
-
-      try {
-        const res = await window.pywebview.api.start_opencode_device_login();
-        if (btn) {
-          btn.disabled = false;
-          btn.innerText = "Conectar via Web OAuth";
-        }
-        if (!res.success) {
-          setConsole("Erro ao iniciar login OpenCode: " + (res.message || res.error), "err");
-          return;
-        }
-
-        currentOpenCodeDeviceCode = res.device_code;
-        currentOpenCodeVerifyUrl = res.verification_uri_complete;
-        const ocConn = document.getElementById("opencodeConnectedBox");
-        const ocAuth = document.getElementById("opencodeAuthBox");
-        if (ocConn) ocConn.style.display = "none";
-        if (ocAuth) ocAuth.style.display = "flex";
-        document.getElementById("opencodeUserCode").innerText = res.user_code;
-        document.getElementById("opencodeDeviceCard").style.display = "block";
-        document.getElementById("opencodePollStatus").innerText = "⏳ Aguardando aprovação no navegador...";
-        document.getElementById("opencodePollStatus").style.color = "var(--lavender)";
-
-        setConsole("Código OpenCode: " + res.user_code + ". Aprove no navegador.", "ok");
-
-        if (openCodePollTimer) clearInterval(openCodePollTimer);
-        openCodePollTimer = setInterval(pollOpenCodeStatus, Math.max(2000, (res.interval || 3) * 1000));
-      } catch (e) {
-        if (btn) {
-          btn.disabled = false;
-          btn.innerText = "Conectar via Web OAuth";
-        }
-        setConsole("Erro: " + e, "err");
-      }
+      setConsole("OAuth do OpenCode está indisponível no momento.", "err");
+      return;
     }
 
     async function pollOpenCodeStatus() {
@@ -1141,6 +1160,123 @@ document.addEventListener("keydown", (e) => {
 
     function copyOpenCodeCode() {
       const code = document.getElementById("opencodeUserCode").innerText;
+      navigator.clipboard.writeText(code);
+      setConsole("Código " + code + " copiado para a área de transferência!", "ok");
+    }
+
+    let currentDeepAIEnrollmentId = null;
+    let deepaiPollTimer = null;
+    let currentDeepAIVerifyUrl = null;
+
+    async function syncDeepAILiveModels() {
+      setConsole("Consultando API do DeepAI Code para atualizar catálogo...", "normal");
+      const res = await window.pywebview.api.refresh_deepai_models();
+      if (res.success) {
+        setConsole(`DeepAI Code sincronizado: ${res.count} modelos encontrados!`, "ok");
+        refreshState();
+      } else {
+        setConsole("Erro ao sincronizar DeepAI: " + res.message, "err");
+      }
+    }
+
+    async function detectDeepAICredentials() {
+      setConsole("Detectando instalação local do DeepAI Code...", "normal");
+      const res = await window.pywebview.api.detect_deepai();
+      if (res.success) {
+        setConsole(res.message, "ok");
+        refreshState();
+      } else {
+        setConsole(res.message || "Nenhuma credencial local do DeepAI Code encontrada.", "err");
+      }
+    }
+
+    async function startDeepAIDeviceFlow() {
+      const btn = document.getElementById("btnStartDeepAIFlow");
+      if (btn) {
+        btn.disabled = true;
+        btn.innerText = "Abrindo login DeepAI...";
+      }
+      setConsole("Iniciando login OAuth PKCE no DeepAI Code...", "normal");
+
+      try {
+        const res = await window.pywebview.api.start_deepai_device_login();
+        if (btn) {
+          btn.disabled = false;
+          btn.innerText = "Conectar com DeepAI Code";
+        }
+        if (!res.success) {
+          setConsole("Erro ao iniciar login DeepAI: " + (res.message || res.error), "err");
+          return;
+        }
+
+        currentDeepAIEnrollmentId = res.enrollment_id;
+        currentDeepAIVerifyUrl = res.verification_uri_complete || res.verification_uri;
+        const daConn = document.getElementById("deepaiConnectedBox");
+        const daAuth = document.getElementById("deepaiAuthBox");
+        if (daConn) daConn.style.display = "none";
+        if (daAuth) daAuth.style.display = "flex";
+        document.getElementById("deepaiDeviceCard").style.display = "block";
+        document.getElementById("deepaiPollStatus").innerText = "⏳ Aguardando login no navegador...";
+        document.getElementById("deepaiPollStatus").style.color = "var(--deepai-cyan)";
+
+        setConsole("Conclua o login DeepAI no navegador.", "ok");
+
+        if (deepaiPollTimer) clearInterval(deepaiPollTimer);
+        deepaiPollTimer = setInterval(pollDeepAIStatus, 1500);
+      } catch (e) {
+        if (btn) {
+          btn.disabled = false;
+          btn.innerText = "Conectar com DeepAI Code";
+        }
+        setConsole("Erro: " + e, "err");
+      }
+    }
+
+    async function pollDeepAIStatus() {
+      if (!currentDeepAIEnrollmentId) return;
+      try {
+        const poll = await window.pywebview.api.poll_deepai_device_login(currentDeepAIEnrollmentId);
+        if (poll.status === "completed") {
+          clearInterval(deepaiPollTimer);
+          deepaiPollTimer = null;
+          currentDeepAIEnrollmentId = null;
+          document.getElementById("deepaiDeviceCard").style.display = "none";
+          setConsole(poll.message || "Dispositivo aprovado no DeepAI Code!", "ok");
+          refreshState();
+        } else if (poll.status === "error") {
+          clearInterval(deepaiPollTimer);
+          deepaiPollTimer = null;
+          currentDeepAIEnrollmentId = null;
+          document.getElementById("deepaiPollStatus").innerText = (poll.message || "Falha na autenticação");
+          document.getElementById("deepaiPollStatus").style.color = "var(--red)";
+          setConsole("Erro de autenticação DeepAI: " + poll.message, "err");
+        }
+      } catch (e) {
+        console.error("Erro no polling DeepAI:", e);
+      }
+    }
+
+    function cancelDeepAILogin() {
+      if (deepaiPollTimer) clearInterval(deepaiPollTimer);
+      deepaiPollTimer = null;
+      const eid = currentDeepAIEnrollmentId || "";
+      currentDeepAIEnrollmentId = null;
+      if (window.pywebview && window.pywebview.api && window.pywebview.api.cancel_deepai_device_login) {
+        window.pywebview.api.cancel_deepai_device_login(eid);
+      }
+      document.getElementById("deepaiDeviceCard").style.display = "none";
+      setConsole("Login DeepAI cancelado.", "normal");
+      refreshState();
+    }
+
+    function openDeepAIVerificationUrl() {
+      if (currentDeepAIVerifyUrl) {
+        window.pywebview.api.open_browser_url(currentDeepAIVerifyUrl);
+      }
+    }
+
+    function copyDeepAICode() {
+      const code = document.getElementById("deepaiUserCode").innerText;
       navigator.clipboard.writeText(code);
       setConsole("Código " + code + " copiado para a área de transferência!", "ok");
     }
@@ -1218,7 +1354,10 @@ document.addEventListener("keydown", (e) => {
         logsEl.innerText = st.logs.join("\n");
         logsEl.scrollTop = logsEl.scrollHeight;
       }
-      if (st.message) setConsole(st.message, st.step === "erro" ? "err" : "normal");
+      if (st.message) {
+        const prefix = st.step ? `[${st.step} ${pct}%] ` : "";
+        setConsole(`${prefix}${st.message}`, st.step === "erro" ? "err" : "normal");
+      }
     }
 
     async function smartAnalyzeModels() {
@@ -1227,8 +1366,7 @@ document.addEventListener("keydown", (e) => {
       const rowBtn = document.getElementById("btnSmartAnalyzeRow");
       const oldRowText = rowBtn ? rowBtn.innerText : "Analisar IA";
       if (rowBtn) rowBtn.innerText = "Analisando...";
-      openModal("modalSuper");
-      renderSmartAnalyzeProgress({ percent: 5, step: "0/4", message: "Iniciando análise via NVIDIA / Super Fallback...", logs: ["[0/4] Iniciando..."] });
+      renderSmartAnalyzeProgress({ percent: 5, step: "0/4", message: "Iniciando análise com juízes disponíveis...", logs: ["[0/4] Iniciando..."] });
 
       const pollTimer = setInterval(async () => {
         try {

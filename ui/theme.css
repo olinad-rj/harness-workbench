@@ -62,6 +62,10 @@
   --opencode-line: rgba(139, 92, 246, 0.40);
   --opencode-purple-soft: var(--opencode-soft);
 
+  --deepai-cyan: #22D3EE;
+  --deepai-soft: rgba(34, 211, 238, 0.14);
+  --deepai-line: rgba(34, 211, 238, 0.38);
+
   --slate: #9A9A9A;
   --slate-soft: rgba(139, 151, 177, 0.12);
   --slate-line: rgba(139, 151, 177, 0.32);
@@ -398,6 +402,7 @@ html, body {
 .geo-shape.openrouter { background: var(--openrouter-blue); }
 .geo-shape.hermes { background: var(--hermes-amber); }
 .geo-shape.opencode { background: var(--opencode-purple); }
+.geo-shape.deepai { background: var(--deepai-cyan); }
 .geo-shape.workbench { background: var(--text); }
 .geo-shape.mcp { background: var(--slate); }
 
@@ -592,6 +597,7 @@ html, body {
 .legend-swatch.openrouter { background: var(--openrouter-blue); }
 .legend-swatch.hermes { background: var(--hermes-amber); }
 .legend-swatch.opencode { background: var(--opencode-purple); }
+.legend-swatch.deepai { background: var(--deepai-cyan); }
 .legend-swatch.fireworks { background: var(--slate); }
 
 .viz-body {
@@ -761,6 +767,7 @@ html, body {
 .ocx-provider-tag.openrouter { background: var(--openrouter-soft); color: var(--openrouter-blue); border: 1px solid var(--openrouter-line); }
 .ocx-provider-tag.hermes { background: var(--hermes-soft); color: var(--hermes-amber); border: 1px solid var(--hermes-line); }
 .ocx-provider-tag.opencode { background: var(--opencode-purple-soft); color: var(--opencode-purple); border: 1px solid var(--opencode-line); }
+.ocx-provider-tag.deepai { background: var(--deepai-soft); color: var(--deepai-cyan); border: 1px solid var(--deepai-line); }
 
 /* Share Bar */
 .ocx-share-bar {
@@ -1167,6 +1174,7 @@ html, body {
 .prov-pill.openrouter { background: var(--teal-soft); color: var(--accent-hi); border: 1px solid var(--teal-line); }
 .prov-pill.hermes { background: var(--amber-soft); color: var(--amber); border: 1px solid var(--amber-line); }
 .prov-pill.opencode { background: var(--lavender-soft); color: var(--lavender); border: 1px solid var(--lavender-line); }
+.prov-pill.deepai { background: var(--deepai-soft); color: var(--deepai-cyan); border: 1px solid var(--deepai-line); }
 
 .order-name {
   flex: 1;
@@ -1237,6 +1245,7 @@ html, body {
 .prov-openrouter { --prov: var(--openrouter-brand); --prov-soft: var(--openrouter-soft); --prov-line: var(--openrouter-line); }
 .prov-hermes { --prov: var(--hermes-amber); --prov-soft: var(--hermes-soft); --prov-line: var(--hermes-line); }
 .prov-opencode { --prov: var(--opencode-brand); --prov-soft: var(--opencode-soft); --prov-line: var(--opencode-line); }
+.prov-deepai { --prov: var(--deepai-cyan); --prov-soft: var(--deepai-soft); --prov-line: var(--deepai-line); }
 
 .prov-logo {
   width: 24px;
@@ -1478,8 +1487,10 @@ html, body {
 .text-ok-block { font-size: 11px; font-weight: 600; color: var(--vivid-teal); display: block; margin-bottom: 6px; }
 .text-opencode { font-size: 12px; font-weight: 600; color: var(--opencode-purple); }
 .text-hermes { font-size: 12px; font-weight: 600; color: var(--hermes-amber); }
+.text-deepai { font-size: 12px; font-weight: 600; color: var(--deepai-cyan); }
 .status-opencode { font-size: 11px; color: var(--opencode-purple); text-align: center; margin-top: 4px; }
 .status-hermes { font-size: 11px; color: var(--hermes-amber); text-align: center; margin-top: 4px; }
+.status-deepai { font-size: 11px; color: var(--deepai-cyan); text-align: center; margin-top: 4px; }
 .code-opencode {
   font-family: var(--font-code);
   font-size: 18px;
@@ -1494,9 +1505,17 @@ html, body {
   letter-spacing: 2px;
   color: var(--hermes-amber);
 }
+.code-deepai {
+  font-family: var(--font-code);
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: 2px;
+  color: var(--deepai-cyan);
+}
 
 .swatch-opencode { background: var(--opencode-purple); }
 .swatch-hermes { background: var(--hermes-amber); }
+.swatch-deepai { background: var(--deepai-cyan); }
 
 /* Device-login and connected panels start hidden through the hidden attribute.
    Do not set display here: it would override that attribute. */
@@ -1516,6 +1535,13 @@ html, body {
 .panel-hermes {
   background: var(--hermes-soft);
   border: 1px solid var(--hermes-line);
+  border-radius: 8px;
+  padding: 10px 12px;
+  margin-bottom: 12px;
+}
+.panel-deepai {
+  background: var(--deepai-soft);
+  border: 1px solid var(--deepai-line);
   border-radius: 8px;
   padding: 10px 12px;
   margin-bottom: 12px;

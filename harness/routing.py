@@ -44,10 +44,16 @@ def resolve_target_chain(requested_model: str, app_cfg: dict[str, Any]) -> List[
             return get_provider_targets("opencode", providers_cfg["opencode"].get("selectedModels"))
         return []
 
+    # 5b. Fallback individual DeepAI
+    if req in ("deepai/fallback", "deepai-fallback"):
+        if "deepai" in enabled_providers:
+            return get_provider_targets("deepai", providers_cfg["deepai"].get("selectedModels"))
+        return []
+
     # 6. Rota direta com separador explícito '::'
     if "::" in req:
         p_name, m_id = req.split("::", 1)
-        if p_name in ("nvidia", "openrouter", "nous", "hermes", "opencode"):
+        if p_name in ("nvidia", "openrouter", "nous", "hermes", "opencode", "deepai"):
             prov_key = "hermes" if p_name == "nous" else p_name
             actual_prov = "nous" if prov_key == "hermes" else prov_key
             matched = next((m for m in AVAILABLE_MODELS.get(prov_key, []) if m["id"] == m_id), None)
@@ -76,7 +82,7 @@ def resolve_target_chain(requested_model: str, app_cfg: dict[str, Any]) -> List[
 
     # 8. Rota pura genérica '<provedor>/<modelo>' (ex: modelo customizado)
     parts = req.split("/", 1)
-    if len(parts) == 2 and parts[0] in ("nvidia", "openrouter", "nous", "hermes", "opencode"):
+    if len(parts) == 2 and parts[0] in ("nvidia", "openrouter", "nous", "hermes", "opencode", "deepai"):
         prov = "hermes" if parts[0] == "nous" else parts[0]
         actual_prov = "nous" if prov == "hermes" else prov
         upstream_id = req if (prov == "nvidia" and "/" not in parts[1]) else parts[1]

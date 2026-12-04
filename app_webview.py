@@ -81,14 +81,27 @@ class AppAPI:
         cfg = load_app_config()
         providers = cfg.get("providers", {})
         
-        enabled_provs = [p for p, data in providers.items() if data.get("enabled") and data.get("apiKey")]
+        enabled_provs = [
+            p for p, data in providers.items()
+            if data.get("enabled") and (data.get("apiKey") or (p == "deepai" and data.get("deviceId")))
+        ]
         super_chain = build_super_fallback_chain(enabled_provs, cfg)
         chain_names = [f"{t.get('prov_key', t['provider'])}/{t['name']}" for t in super_chain]
         
+        _secret_keys = ('apiKey', 'token', 'refreshToken', 'sidecarPassword', 'deviceSecret', 'deviceIdentity', 'connectToken')
         return {
-            "providers": {p: {**{k: v for k, v in d.items() if k not in ('apiKey', 'token')}, 'hasKey': bool(d.get('apiKey'))} for p, d in providers.items()},
+            "providers": {
+                p: {
+                    **{k: v for k, v in d.items() if k not in _secret_keys},
+                    'hasKey': bool(d.get('apiKey') or (p == 'deepai' and d.get('deviceId'))),
+                    'hasDevice': bool(d.get('deviceId')),
+                    'hasToken': bool(d.get('apiKey')),
+                }
+                for p, d in providers.items()
+            },
             "superFallbackEnabled": cfg.get("superFallbackEnabled", True),
             "multiAgentsEnabled": cfg.get("multiAgentsEnabled", True),
+            "pcControlEnabled": cfg.get("pcControlEnabled", False),
             "catalog": AVAILABLE_MODELS,
             "activeTargetsCount": len(super_chain),
             "chainPreview": " -> ".join(chain_names) if chain_names else "Nenhum modelo ativo",
@@ -123,6 +136,21 @@ class AppAPI:
                 return {"success": False, "message": "Configuracao salva, mas falhou: " + msg}
             status_text = "ativado no Harness e Codex" if is_enabled else "desativado"
             return {"success": True, "message": f"Multi-Agentes (MCP) {status_text}."}
+        except Exception as e:
+            return {"success": False, "message": str(e)}
+
+    @serialized
+    def toggle_pc_control(self, is_enabled: bool):
+        """Liga ou desliga o MCP de Controle do PC para DeepSeek Harness e Codex."""
+        try:
+            cfg = load_app_config()
+            cfg["pcControlEnabled"] = bool(is_enabled)
+            save_app_config(cfg)
+            ok, msg = _sync_all()
+            if not ok:
+                return {"success": False, "message": "Configuracao salva, mas falhou: " + msg}
+            status_text = "ativado no Harness e Codex" if is_enabled else "desativado"
+            return {"success": True, "message": f"Controle do PC (MCP) {status_text}."}
         except Exception as e:
             return {"success": False, "message": str(e)}
 
@@ -331,6 +359,128 @@ class AppAPI:
             ok, msg = _sync_all()
             if not ok:
                 return {"success": False, "message": "Configuracao salva. " + msg}
+            return {"success": True, "count": len(models), "models": models}
+        except Exception as e:
+            return {"success": False, "message": str(e)}
+
+    @serialized
+    def start_deepai_device_login(self):
+        """Inicia o enrolamento do dispositivo e login OAuth no DeepAI Code."""
+        try:
+            from harness import deepai_auth
+            res = deepai_auth.start_deepai_device_login()
+            if res.get("success") and res.get("verification_uri_complete"):
+                import webbrowser
+                webbrowser.open(res["verification_uri_complete"])
+            return res
+        except Exception as e:
+            return {"success": False, "message": str(e)}
+
+    @serialized
+    def poll_deepai_device_login(self, enrollment_id: str):
+        """Verifica se o usuário já concluiu o login OAuth PKCE no navegador."""
+        try:
+            from harness import deepai_auth
+            poll = deepai_auth.poll_deepai_device_login(enrollment_id)
+            if poll.get("status") == "completed":
+                cfg = load_app_config()
+                p_deepai = cfg.setdefault("providers", {}).setdefault("deepai", {})
+                p_deepai["enabled"] = True
+                p_deepai["apiKey"] = poll["api_key"]
+                if poll.get("connect_token"):
+                    p_deepai["connectToken"] = poll["connect_token"]
+                if poll.get("username"):
+                    p_deepai["username"] = poll["username"]
+                if poll.get("account_id"):
+                    p_deepai["accountId"] = poll["account_id"]
+                p_deepai["isPro"] = bool(poll.get("is_pro"))
+                p_deepai["authType"] = "DeepAI Code OAuth PKCE"
+                if not p_deepai.get("selectedModels"):
+                    p_deepai["selectedModels"] = DEFAULT_SELECTED_MODELS["deepai"]
+                save_app_config(cfg)
+                try:
+                    discover_provider_models("deepai", cfg)
+                except Exception:
+                    pass
+                ok, msg = _sync_all()
+                if not ok:
+                    return {"status": "error", "message": "Autenticado, mas erro ao sincronizar: " + msg}
+                user_label = f" ({poll['username']})" if poll.get("username") else ""
+                return {
+                    "status": "completed",
+                    "username": poll.get("username", ""),
+                    "has_token": bool(p_deepai.get("apiKey")),
+                    "message": f"Conectado ao DeepAI Code{user_label}!",
+                }
+            return poll
+        except Exception as e:
+            return {"status": "error", "message": str(e)}
+
+    @serialized
+    def cancel_deepai_device_login(self, enrollment_id: str = ""):
+        """Cancela o fluxo de login PKCE e fecha o servidor de callback local."""
+        try:
+            from harness import deepai_auth
+            deepai_auth.cancel_deepai_device_login(enrollment_id or None)
+            return {"success": True}
+        except Exception as e:
+            return {"success": False, "message": str(e)}
+
+    @serialized
+    def detect_deepai(self):
+        """Detecta identidade e/ou token dc_... local do DeepAI Code Desktop."""
+        try:
+            from harness import deepai_auth
+            cred = deepai_auth.detect_local_deepai_credential()
+            if not cred:
+                return {"success": False, "message": "Nenhuma credencial local encontrada em %APPDATA%\\deepai-code-v2."}
+            cfg = load_app_config()
+            p_deepai = cfg.setdefault("providers", {}).setdefault("deepai", {})
+            if cred.get("identity"):
+                p_deepai["deviceIdentity"] = json.dumps(cred["identity"])
+            if cred.get("device_id"):
+                p_deepai["deviceId"] = cred["device_id"]
+            if cred.get("access_token"):
+                p_deepai["apiKey"] = cred["access_token"]
+            if p_deepai.get("apiKey") or p_deepai.get("deviceId"):
+                p_deepai["enabled"] = True
+            p_deepai["authType"] = "DeepAI Desktop Local"
+            if not p_deepai.get("selectedModels"):
+                p_deepai["selectedModels"] = DEFAULT_SELECTED_MODELS["deepai"]
+            save_app_config(cfg)
+            ok, msg = _sync_all()
+            if not ok:
+                return {"success": False, "message": "Configuracao salva. " + msg}
+            return {"success": True, "message": "Credenciais locais do DeepAI Code importadas!"}
+        except Exception as e:
+            return {"success": False, "message": str(e)}
+
+    @serialized
+    def refresh_deepai_providers(self):
+        """Consulta /deepai_code/connect/providers/ usando as credenciais DeepAI salvas."""
+        try:
+            from harness import deepai_auth
+            cfg = load_app_config()
+            p_deepai = cfg.get("providers", {}).get("deepai", {})
+            data = deepai_auth.fetch_live_providers(p_deepai)
+            return {"success": True, "data": data}
+        except Exception as e:
+            return {"success": False, "message": str(e)}
+
+    @serialized
+    def refresh_deepai_models(self):
+        """Puxa a lista dinâmica atualizada de modelos diretamente da API do DeepAI Code."""
+        try:
+            from harness import deepai_auth
+            cfg = load_app_config()
+            api_key = str(cfg.get("providers", {}).get("deepai", {}).get("apiKey") or "").strip()
+            models = deepai_auth.fetch_live_free_models(api_key=api_key)
+            if not models:
+                return {"success": False, "message": "Conecte sua conta DeepAI Code primeiro."}
+            AVAILABLE_MODELS["deepai"] = models
+            ok, msg = _sync_all()
+            if not ok:
+                return {"success": False, "message": "Modelos atualizados. " + msg}
             return {"success": True, "count": len(models), "models": models}
         except Exception as e:
             return {"success": False, "message": str(e)}
@@ -596,6 +746,9 @@ if __name__ == "__main__":
     elif '--mcp' in sys.argv:
         import mcp_multiagent
         mcp_multiagent.main()
+    elif '--mcp-pc' in sys.argv:
+        import mcp_pc_control
+        mcp_pc_control.main()
     else:
         main()
 
