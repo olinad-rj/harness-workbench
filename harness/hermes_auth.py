@@ -224,8 +224,12 @@ def parse_free_models(payload: Dict[str, Any], known: Dict[str, Dict[str, Any]])
             zero = False
         if not zero:
             continue
+        from harness.config_manager import infer_model_efforts
+        efforts = infer_model_efforts(mid, m)
         if mid in known:
-            free.append(dict(known[mid]))
+            entry = dict(known[mid])
+            entry["efforts"] = efforts
+            free.append(entry)
         else:
             top = m.get("top_provider") or {}
             free.append({
@@ -233,7 +237,8 @@ def parse_free_models(payload: Dict[str, Any], known: Dict[str, Dict[str, Any]])
                 "name": m.get("name", mid),
                 "ctx": int(m.get("context_length") or 131072),
                 "max_out": int(top.get("max_completion_tokens") or 32768),
-                "tier": 2
+                "tier": 2,
+                "efforts": efforts,
             })
     return free
 

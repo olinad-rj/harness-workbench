@@ -2,9 +2,73 @@
 
 from __future__ import annotations
 
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional, Tuple
 
-from harness.config_manager import AVAILABLE_MODELS, build_super_fallback_chain, get_provider_targets, get_public_model_id
+from harness.config_manager import (
+    AVAILABLE_MODELS,
+    build_super_fallback_chain,
+    get_provider_targets,
+    get_public_model_id,
+    infer_model_efforts,
+)
+
+_EFFORT_RANK = {
+    "none": 0,
+    "minimal": 1,
+    "low": 2,
+    "medium": 3,
+    "high": 4,
+    "xhigh": 5,
+    "max": 6,
+    "ultra": 7,
+}
+
+
+def resolve_effort_for_target(requested_effort: Optional[str], target: Dict[str, Any]) -> Tuple[Optional[str], int]:
+    """
+    Resolve o effort efetivo para um modelo específico:
+    - Match exato -> (requested_effort, 0)
+    - Não suporta o exato -> (effort mais próximo suportado, distância)
+    - Modelo sem reasoning -> (None, 99)
+    """
+    if not requested_effort:
+        return None, 0
+    req = requested_effort.strip().lower()
+    if not req:
+        return None, 0
+
+    supported = target.get("efforts") if isinstance(target.get("efforts"), list) else infer_model_efforts(target.get("model", ""), target)
+    if req == "none":
+        return ("none", 0) if supported else (None, 0)
+    if not supported:
+        return None, 99
+    if req in supported:
+        return req, 0
+
+    req_rank = _EFFORT_RANK.get(req, 3)
+    best = min(
+        supported,
+        key=lambda e: (abs(_EFFORT_RANK.get(e, 3) - req_rank), -_EFFORT_RANK.get(e, 3)),
+    )
+    return best, abs(_EFFORT_RANK.get(best, 3) - req_rank)
+
+
+def prioritize_targets_for_effort(targets: List[Dict[str, Any]], requested_effort: Optional[str]) -> List[Dict[str, Any]]:
+    """
+    Reordena de forma estável a cadeia de fallback para tentar primeiro modelos que suportam
+    o effort desejado e, se não houver/falharem, cair para o effort mais próximo disponível.
+    Cada target devolvido inclui 'resolved_effort'.
+    """
+    if not targets:
+        return []
+    scored = []
+    for t in targets:
+        eff, dist = resolve_effort_for_target(requested_effort, t)
+        scored.append((dist, {**t, "resolved_effort": eff}))
+    req = (requested_effort or "").strip().lower()
+    if req and req != "none" and len(scored) > 1:
+        scored.sort(key=lambda pair: pair[0])
+    return [t for _, t in scored]
 
 
 def resolve_target_chain(requested_model: str, app_cfg: dict[str, Any]) -> List[Dict[str, Any]]:
@@ -62,7 +126,8 @@ def resolve_target_chain(requested_model: str, app_cfg: dict[str, Any]) -> List[
                 "model": m_id,
                 "name": matched["name"] if matched else m_id,
                 "ctx": int(matched["ctx"]) if matched else 131072,
-                "tier": int(matched.get("tier", 1)) if matched else 1
+                "tier": int(matched.get("tier", 1)) if matched else 1,
+                "efforts": list(matched["efforts"]) if (matched and isinstance(matched.get("efforts"), list)) else infer_model_efforts(m_id, matched),
             }]
 
     # 7. Rota pura '<provedor>/<modelo>' do catálogo oficial
@@ -77,7 +142,8 @@ def resolve_target_chain(requested_model: str, app_cfg: dict[str, Any]) -> List[
                     "model": item["id"],
                     "name": item["name"],
                     "ctx": int(item["ctx"]),
-                    "tier": int(item.get("tier", 1))
+                    "tier": int(item.get("tier", 1)),
+                    "efforts": list(item["efforts"]) if isinstance(item.get("efforts"), list) else infer_model_efforts(item["id"], item),
                 }]
 
     # 8. Rota pura genérica '<provedor>/<modelo>' (ex: modelo customizado)
@@ -91,7 +157,8 @@ def resolve_target_chain(requested_model: str, app_cfg: dict[str, Any]) -> List[
             "model": upstream_id,
             "name": upstream_id,
             "ctx": 131072,
-            "tier": 1
+            "tier": 1,
+            "efforts": infer_model_efforts(upstream_id),
         }]
 
     # Modelos nativos oficiais da OpenAI nunca devem ser interceptados pela cascata de terceiros

@@ -20,7 +20,10 @@ from harness.config_manager import (
     get_provider_targets,
     get_exposed_api_models,
     get_public_model_id,
-    format_ctx_label
+    format_ctx_label,
+    REASONING_EFFORT_ORDER,
+    REASONING_EFFORT_DESCRIPTIONS,
+    infer_model_efforts,
 )
 from harness.proxy_server import PROXY_VERSION
 
@@ -95,7 +98,7 @@ def _is_fcf_process(pid):
     try:
         cmd = subprocess.check_output(
             ['powershell', '-NoProfile', '-Command', f'(Get-CimInstance Win32_Process -Filter "ProcessId={pid}").CommandLine'],
-            text=True, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0), timeout=5
+            text=True, errors='replace', creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0), timeout=5
         ).strip().lower()
     except Exception:
         return False
@@ -103,12 +106,19 @@ def _is_fcf_process(pid):
 
 def stop_old_proxy():
     try:
-        out = subprocess.check_output(['netstat', '-ano'], text=True, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        # netstat on pt-BR Windows outputs OEM CP850 ("Conexões ativas"), which fails UTF-8 decoding without errors='replace'.
+        out = subprocess.check_output(
+            ['netstat', '-ano'],
+            text=True, errors='replace', creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+        )
         for line in out.splitlines():
             if ':10100 ' in line and 'LISTENING' in line:
                 pid = int(line.split()[-1])
                 if pid and pid != os.getpid() and _is_fcf_process(pid):
-                    subprocess.run(['taskkill', '/F', '/PID', str(pid)], capture_output=True, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+                    subprocess.run(
+                        ['taskkill', '/F', '/T', '/PID', str(pid)],
+                        capture_output=True, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+                    )
     except Exception:
         pass
 
@@ -151,7 +161,7 @@ def build_codex_catalog():
             cached_models = data.get('models', [])
             for m in cached_models:
                 slug = m.get('slug', '')
-                if not slug.startswith(('fcf-', 'super/', 'nvidia/', 'hermes/', 'openrouter/', 'opencode/')):
+                if not slug.startswith(('fcf-', 'super/', 'nvidia/', 'hermes/', 'openrouter/', 'opencode/', 'deepai/')):
                     # This HTTP proxy has no WebSocket transport.
                     original_models.append({**m, 'supports_websockets': False})
                     if template is None:
@@ -181,12 +191,24 @@ def build_codex_catalog():
     fcf_models = []
     seen_slugs = set()
 
-    def _supports_vision(model_id: str) -> bool:
+    def _supports_vision(model_id: str, explicit: object = None) -> bool:
+        if isinstance(explicit, bool):
+            return explicit
         low = model_id.lower()
         return any(tag in low for tag in ("-vl", "omni", "vision", "gemma-3", "gemma-4", "llama-4", "pixtral", "mistral-large-4"))
 
-    def _make_codex_entry(slug: str, display: str, desc: str, context: int, vision: bool = False):
+    def _merge_efforts(targets_list: list[dict]) -> list[str]:
+        found = set()
+        for t in targets_list:
+            effs = t.get('efforts') if isinstance(t.get('efforts'), list) else infer_model_efforts(t.get('model', ''), t)
+            found.update(effs)
+        return [e for e in REASONING_EFFORT_ORDER if e in found]
+
+    def _make_codex_entry(slug: str, display: str, desc: str, context: int, vision: bool = False, efforts: list[str] | None = None):
         item = copy.deepcopy(template)
+        eff_list = [e for e in REASONING_EFFORT_ORDER if e in (efforts or [])]
+        levels = [{'effort': e, 'description': REASONING_EFFORT_DESCRIPTIONS[e]} for e in eff_list]
+        default_eff = 'medium' if 'medium' in eff_list else (eff_list[0] if eff_list else None)
         item.update(
             slug=slug,
             display_name=display,
@@ -201,8 +223,9 @@ def build_codex_catalog():
             supports_search_tool=False,
             supports_experimental_context=False,
             use_responses_lite=False,
-            supported_reasoning_levels=[],
-            default_reasoning_level=None,
+            supported_reasoning_levels=levels,
+            default_reasoning_level=default_eff,
+            supports_reasoning_effort_updates=bool(levels),
             tool_mode=None,
             node_repl_disabled=True,
             apply_patch_tool_type='freeform',
@@ -215,9 +238,17 @@ def build_codex_catalog():
         provider = slug.split('/')[0]
         targets = build_super_fallback_chain(enabled, cfg) if provider == 'super' else get_provider_targets(provider, cfg['providers'][provider].get('selectedModels'))
         context = max([int(t.get('ctx', 32768)) for t in targets]) if targets else 131072
-        has_vision = any(_supports_vision(t.get('model', '')) for t in targets)
+        has_vision = any(_supports_vision(t.get('model', ''), t.get('vision')) for t in targets)
+        alias_efforts = _merge_efforts(targets)
         seen_slugs.add(slug)
-        fcf_models.append(_make_codex_entry(slug, f"{display} ({format_ctx_label(context)})" if 'ctx' in (targets[0] if targets else {}) else display, 'FCF — Fallback gratuito inteligente', context, vision=has_vision))
+        fcf_models.append(_make_codex_entry(
+            slug,
+            f"{display} ({format_ctx_label(context)})" if 'ctx' in (targets[0] if targets else {}) else display,
+            'FCF — Fallback gratuito inteligente',
+            context,
+            vision=has_vision,
+            efforts=alias_efforts,
+        ))
 
     # 2. Modelos Puros (individuais) com prefixo '<provedor>/<modelo>' e janela de contexto real
     for p in enabled:
@@ -230,12 +261,14 @@ def build_codex_catalog():
                 continue
             seen_slugs.add(pub_id)
             ctx = int(t.get('ctx', 131072))
+            model_efforts = t.get('efforts') if isinstance(t.get('efforts'), list) else infer_model_efforts(t['model'], t)
             fcf_models.append(_make_codex_entry(
                 pub_id,
                 f"{pub_id} ({format_ctx_label(ctx)})",
                 f"FCF — Modelo Puro ({t.get('name', pub_id)})",
                 ctx,
-                vision=_supports_vision(t['model']),
+                vision=_supports_vision(t['model'], t.get('vision')),
+                efforts=model_efforts,
             ))
 
     # Retorna os modelos FCF na frente + TODOS os modelos originais da OpenAI preservados
@@ -248,7 +281,8 @@ def set_root(content, updates):
         root = re.sub(r'^\s*' + re.escape(key) + r'\s*=.*(?:\n|$)', '', root, flags=re.M)
         if value is not None:
             root = f'{key} = {json.dumps(value, ensure_ascii=False)}\n' + root
-    return root.rstrip() + '\n\n' + tables
+    cleaned_root = re.sub(r'\n{3,}', '\n\n', root.rstrip())
+    return cleaned_root + '\n\n' + tables
 
 def remove_block(content):
     return re.sub(re.escape(BEGIN) + r'\n.*?' + re.escape(END) + r'\n?', '', content, flags=re.S)
@@ -328,7 +362,7 @@ def restore_native_codex():
                 updates = {k: saved['original'].get(k) for k in saved['applied'] if k in KEYS and current.get(k) == saved['applied'][k]}
             else:
                 updates = {}
-                if current.get('model', '').startswith(('fcf-', 'super/', 'nvidia/', 'openrouter/', 'hermes/', 'opencode/')):
+                if current.get('model', '').startswith(('fcf-', 'super/', 'nvidia/', 'openrouter/', 'hermes/', 'opencode/', 'deepai/')):
                     updates['model'] = None
                 if current.get('model_provider') == 'free_codex_fallback':
                     updates['model_provider'] = None

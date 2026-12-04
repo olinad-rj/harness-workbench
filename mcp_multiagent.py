@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import sys
 import json
+import threading
 import urllib.request
 import urllib.error
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -13,17 +14,37 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 PROXY_URL = "http://127.0.0.1:10100/v1/chat/completions"
+_STDOUT_LOCK = threading.Lock()
+_MAX_PARALLEL_SUBAGENTS = 16
 
-def _is_multiagent_enabled() -> bool:
-    """Verifica em tempo real se o usuário manteve o MCP Multi-Agentes ativado no Workbench."""
+
+def _read_workbench_config() -> dict:
     try:
         cfg_file = Path.home() / ".free-codex-fallback" / "config.json"
         if cfg_file.exists():
             data = json.loads(cfg_file.read_text(encoding="utf-8"))
-            return bool(data.get("multiAgentsEnabled", True))
+            if isinstance(data, dict):
+                return data
     except Exception:
         pass
-    return True
+    return {}
+
+
+def _is_multiagent_enabled() -> bool:
+    """Verifica em tempo real se o usuário manteve o MCP Multi-Agentes ativado no Workbench."""
+    return bool(_read_workbench_config().get("multiAgentsEnabled", True))
+
+
+def _get_active_balanced_providers() -> list[tuple[str, str, str]]:
+    """Retorna apenas provedores habilitados e autenticados no Workbench para round-robin sem desperdício."""
+    provs = _read_workbench_config().get("providers") or {}
+    active = []
+    for item in BALANCED_PROVIDERS:
+        p_key = item[0]
+        p_cfg = provs.get(p_key) or {}
+        if p_cfg.get("enabled") and (p_cfg.get("apiKey") or (p_key == "deepai" and p_cfg.get("deviceId"))):
+            active.append(item)
+    return active or list(BALANCED_PROVIDERS)
 
 # Provedores base para balanceamento equilibrado de carga
 BALANCED_PROVIDERS = [
@@ -31,17 +52,19 @@ BALANCED_PROVIDERS = [
     ("openrouter", "openrouter/fallback", "OpenRouter Free"),
     ("hermes", "hermes/fallback", "Nous Hermes"),
     ("opencode", "opencode/fallback", "OpenCode Zen"),
+    ("deepai", "deepai/fallback", "DeepAI Code"),
 ]
 
 ROLE_PREFERRED = {
     "coder": "openrouter/fallback",       # Cohere North Mini Code / Laguna
     "reasoner": "nvidia/fallback",        # Nemotron 3 Ultra 550B / Super 120B
     "planner": "hermes/fallback",         # Meituan LongCat 2.5 Preview (1M)
-    "fast": "opencode/fallback",          # Big Pickle / Nemotron Ultra / MiMo Flash
+    "fast": "deepai/fallback",            # DeepAI Code / Flash models
     "opencode": "opencode/fallback",
     "nvidia": "nvidia/fallback",
     "openrouter": "openrouter/fallback",
-    "hermes": "hermes/fallback"
+    "hermes": "hermes/fallback",
+    "deepai": "deepai/fallback",
 }
 
 # Specialists no estilo dsh-legion: o agente escolhe a intenção, não o modelo.
@@ -49,19 +72,19 @@ ROLE_PREFERRED = {
 SPECIALISTS = {
     "quick": (
         "Finish the focused task quickly. Return concise evidence and exact source paths.",
-        ["hermes/fallback", "openrouter/fallback", "opencode/fallback", "nvidia/fallback"],
+        ["deepai/fallback", "hermes/fallback", "openrouter/fallback", "opencode/fallback", "nvidia/fallback"],
     ),
     "deep": (
         "Work autonomously. Identify invariants, implement carefully, and verify the result before reporting.",
-        ["hermes/fallback", "nvidia/fallback", "openrouter/fallback", "opencode/fallback"],
+        ["hermes/fallback", "nvidia/fallback", "deepai/fallback", "openrouter/fallback", "opencode/fallback"],
     ),
     "review": (
         "Act as an adversarial reviewer. Report concrete findings with severity, evidence, and a practical fix. "
         "Do not praise or restate the task.",
-        ["nvidia/fallback", "openrouter/fallback", "hermes/fallback", "opencode/fallback"],
+        ["nvidia/fallback", "openrouter/fallback", "deepai/fallback", "hermes/fallback", "opencode/fallback"],
     ),
 }
-ALL_ROLES = sorted(SPECIALISTS) + ["coder", "reasoner", "planner", "fast", "nvidia", "openrouter", "hermes", "opencode", "auto"]
+ALL_ROLES = sorted(SPECIALISTS) + ["coder", "reasoner", "planner", "fast", "nvidia", "openrouter", "hermes", "opencode", "deepai", "auto"]
 
 import re
 
@@ -205,7 +228,7 @@ def _post_proxy(payload: dict) -> dict:
         return json.loads(resp.read().decode("utf-8"))
 
 
-def call_single_provider(model_id: str, role_name: str, task: str) -> str:
+def call_single_provider(model_id: str, role_name: str, task: str, effort: str | None = None) -> str:
     persona = SPECIALISTS[role_name.lower()][0] if role_name.lower() in SPECIALISTS else (
         "Focus exclusively on completing the given subtask with high technical precision, "
         "directness, and functional code/analysis. Avoid boilerplate."
@@ -222,8 +245,11 @@ def call_single_provider(model_id: str, role_name: str, task: str) -> str:
     ]
 
     use_tools = True
+    eff = effort.strip().lower() if isinstance(effort, str) and effort.strip() else None
     for step in range(MAX_READ_STEPS + 1):
         payload: dict = {"model": model_id, "messages": messages, "temperature": 0.2}
+        if eff:
+            payload["reasoning_effort"] = eff
         if use_tools and step < MAX_READ_STEPS:
             payload["tools"] = READONLY_TOOLS
         try:
@@ -231,7 +257,10 @@ def call_single_provider(model_id: str, role_name: str, task: str) -> str:
         except urllib.error.HTTPError as exc:
             if use_tools and exc.code in (400, 422) and step == 0:
                 use_tools = False
-                res_data = _post_proxy({"model": model_id, "messages": messages, "temperature": 0.2})
+                fallback_payload: dict = {"model": model_id, "messages": messages, "temperature": 0.2}
+                if eff:
+                    fallback_payload["reasoning_effort"] = eff
+                res_data = _post_proxy(fallback_payload)
             else:
                 raise
 
@@ -258,18 +287,30 @@ def call_single_provider(model_id: str, role_name: str, task: str) -> str:
 
     return ""
 
-def query_subagent_with_failover(role: str, task: str, preferred_provider: str | None = None, explicit_model: str | None = None) -> tuple[str, str]:
+def query_subagent_with_failover(
+    role: str,
+    task: str,
+    preferred_provider: str | None = None,
+    explicit_model: str | None = None,
+    effort: str | None = None,
+) -> tuple[str, str]:
     """
     Executa a tarefa no provedor ou modelo puro indicado. Se falhar por rate-limit ou sobrecarga,
-    faz failover automático para os outros provedores (NVIDIA <-> OpenRouter <-> Nous <-> OpenCode).
+    faz failover automático para os outros provedores ativos.
     """
-    all_models = ["nvidia/fallback", "openrouter/fallback", "hermes/fallback", "opencode/fallback"]
+    active_fallbacks = [m for _, m, _ in _get_active_balanced_providers()]
+    all_models = active_fallbacks + [
+        m for m in ("deepai/fallback", "nvidia/fallback", "openrouter/fallback", "hermes/fallback", "opencode/fallback")
+        if m not in active_fallbacks
+    ]
     if explicit_model and "/" in explicit_model:
         targets = [explicit_model] + [m for m in all_models if m != explicit_model]
-    elif "/" in role and role.split("/", 1)[0] in ("nvidia", "openrouter", "hermes", "opencode", "super"):
+    elif "/" in role and role.split("/", 1)[0] in ("nvidia", "openrouter", "hermes", "opencode", "deepai", "super"):
         targets = [role] + [m for m in all_models if m != role]
     elif role.lower() in SPECIALISTS:
-        targets = SPECIALISTS[role.lower()][1]
+        spec_routes = SPECIALISTS[role.lower()][1]
+        active_set = set(active_fallbacks)
+        targets = [m for m in spec_routes if m in active_set] + [m for m in spec_routes if m not in active_set]
     else:
         if preferred_provider and preferred_provider in ROLE_PREFERRED:
             primary_model = ROLE_PREFERRED[preferred_provider]
@@ -284,7 +325,7 @@ def query_subagent_with_failover(role: str, task: str, preferred_provider: str |
     for model_id in targets:
         prov_tag = model_id if not model_id.endswith("/fallback") else model_id.split("/")[0].upper()
         try:
-            content = call_single_provider(model_id, role, task)
+            content = call_single_provider(model_id, role, task, effort=effort) if effort else call_single_provider(model_id, role, task)
             return prov_tag, content
         except urllib.error.HTTPError as e:
             last_error = f"HTTP {e.code}"
@@ -295,7 +336,7 @@ def query_subagent_with_failover(role: str, task: str, preferred_provider: str |
 
     return "FAIL", f"[Todos os provedores falharam para o subagente {role}. Ultimo erro: {last_error}]"
 
-def execute_parallel(tasks: list[dict[str, str]] | str) -> str:
+def execute_parallel(tasks: list[dict[str, str]] | str, default_effort: str | None = None) -> str:
     if isinstance(tasks, str):
         try:
             tasks = json.loads(tasks)
@@ -306,8 +347,9 @@ def execute_parallel(tasks: list[dict[str, str]] | str) -> str:
 
     results = {}
     assigned_tasks = []
+    pool_providers = _get_active_balanced_providers()
 
-    # Equilibra as tarefas distribuindo-as em round-robin entre NVIDIA, OpenRouter, Nous Hermes e OpenCode
+    # Equilibra as tarefas distribuindo-as em round-robin apenas entre os provedores ativos
     for idx, t in enumerate(tasks):
         if isinstance(t, str):
             t = {"role": "auto", "task": t}
@@ -315,28 +357,29 @@ def execute_parallel(tasks: list[dict[str, str]] | str) -> str:
             continue
         explicit_role = str(t.get("role") or t.get("provider") or "auto")
         explicit_model = t.get("model")
+        task_effort = t.get("effort") or t.get("reasoning_effort") or default_effort
         task_text = str(t.get("task") or t.get("prompt") or t.get("query") or t.get("input") or "")
         if explicit_role in ("auto", "balanced", ""):
-            prov_key, prov_model, _ = BALANCED_PROVIDERS[idx % len(BALANCED_PROVIDERS)]
+            prov_key, prov_model, _ = pool_providers[idx % len(pool_providers)]
             preferred = prov_key
             effective_role = f"subagent-{prov_key}"
         elif explicit_role in ROLE_PREFERRED or explicit_role in SPECIALISTS or "/" in explicit_role:
             preferred = explicit_role
             effective_role = explicit_role
         else:
-            prov_key = BALANCED_PROVIDERS[idx % len(BALANCED_PROVIDERS)][0]
+            prov_key = pool_providers[idx % len(pool_providers)][0]
             preferred = prov_key
             effective_role = explicit_role
 
-        assigned_tasks.append((idx, effective_role, task_text, preferred, explicit_model))
+        assigned_tasks.append((idx, effective_role, task_text, preferred, explicit_model, task_effort))
 
     if not assigned_tasks:
         return "Nenhuma tarefa valida informada para os subagentes."
 
-    with ThreadPoolExecutor(max_workers=min(len(assigned_tasks), 9)) as executor:
+    with ThreadPoolExecutor(max_workers=min(len(assigned_tasks), _MAX_PARALLEL_SUBAGENTS)) as executor:
         future_map = {
-            executor.submit(query_subagent_with_failover, role, task, preferred, explicit_model): (idx, role, preferred)
-            for idx, role, task, preferred, explicit_model in assigned_tasks
+            executor.submit(query_subagent_with_failover, role, task, preferred, explicit_model, task_effort): (idx, role, preferred)
+            for idx, role, task, preferred, explicit_model, task_effort in assigned_tasks
         }
         for future in as_completed(future_map):
             idx, role, preferred = future_map[future]
@@ -365,7 +408,7 @@ def handle_request(req: dict) -> dict | None:
                 "capabilities": {"tools": {}},
                 "serverInfo": {
                     "name": "fcf-multiagent",
-                    "version": "1.0.1"
+                    "version": "1.0.3"
                 }
             }
         }
@@ -404,7 +447,12 @@ def handle_request(req: dict) -> dict | None:
                                 },
                                 "model": {
                                     "type": "string",
-                                    "description": "Optional pure model ID (e.g. 'openrouter/cohere/north-mini-code:free', 'nvidia/nemotron-3-ultra-550b-a55b', 'opencode/big-pickle')."
+                                    "description": "Optional pure model ID (e.g. 'deepai/glm-5.3-flash', 'openrouter/cohere/north-mini-code:free', 'nvidia/nemotron-3-ultra-550b-a55b')."
+                                },
+                                "effort": {
+                                    "type": "string",
+                                    "enum": ["none", "low", "medium", "high", "xhigh"],
+                                    "description": "Optional reasoning effort level for this subagent."
                                 },
                                 "task": {
                                     "type": "string",
@@ -439,7 +487,12 @@ def handle_request(req: dict) -> dict | None:
                                             },
                                             "model": {
                                                 "type": "string",
-                                                "description": "Optional pure model ID (e.g. 'openrouter/cohere/north-mini-code:free', 'opencode/big-pickle')."
+                                                "description": "Optional pure model ID (e.g. 'deepai/glm-5.3-flash', 'openrouter/cohere/north-mini-code:free')."
+                                            },
+                                            "effort": {
+                                                "type": "string",
+                                                "enum": ["none", "low", "medium", "high", "xhigh"],
+                                                "description": "Optional reasoning effort level for this specific subagent."
                                             },
                                             "task": {
                                                 "type": "string",
@@ -476,10 +529,11 @@ def handle_request(req: dict) -> dict | None:
         if tool_name == "fcf_call_subagent":
             role = str(args.get("role") or args.get("provider") or "auto")
             model = args.get("model")
+            effort = args.get("effort") or args.get("reasoning_effort")
             task = str(args.get("task") or args.get("prompt") or args.get("query") or args.get("input") or "")
             if not task.strip():
                 raise ValueError("'task' vazio")
-            prov_tag, ans = query_subagent_with_failover(role, task, explicit_model=model)
+            prov_tag, ans = query_subagent_with_failover(role, task, explicit_model=model, effort=effort)
             return {
                 "jsonrpc": "2.0",
                 "id": req_id,
@@ -487,7 +541,8 @@ def handle_request(req: dict) -> dict | None:
             }
         elif tool_name == "fcf_parallel_subagents":
             tasks = args.get("tasks") or args.get("subtasks") or []
-            ans = execute_parallel(tasks)
+            effort = args.get("effort") or args.get("reasoning_effort")
+            ans = execute_parallel(tasks, default_effort=effort)
             return {
                 "jsonrpc": "2.0",
                 "id": req_id,
@@ -504,32 +559,50 @@ def handle_request(req: dict) -> dict | None:
             return {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32601, "message": "Metodo nao suportado"}}
         return None
 
+def _write_jsonrpc(payload: dict) -> None:
+    line = json.dumps(payload, ensure_ascii=False) + "\n"
+    with _STDOUT_LOCK:
+        sys.stdout.write(line)
+        sys.stdout.flush()
+
+
+def _dispatch_line(raw_line: str) -> None:
+    req = None
+    try:
+        req = json.loads(raw_line)
+        res = handle_request(req)
+        if res is not None:
+            _write_jsonrpc(res)
+    except Exception as e:
+        sys.stderr.write(f"Erro no MCP: {e}\n")
+        sys.stderr.flush()
+        rid = req.get("id") if isinstance(req, dict) else None
+        if rid is not None:
+            _write_jsonrpc({"jsonrpc": "2.0", "id": rid, "error": {"code": -32603, "message": str(e)}})
+
+
 def main():
     # stdio do Windows usa cp1252 por padrão e quebra acentos do português
     sys.stdin.reconfigure(encoding="utf-8")
     sys.stdout.reconfigure(encoding="utf-8")
-    while True:
-        line = sys.stdin.readline()
-        if not line:
-            break
-        line = line.strip()
-        if not line:
-            continue
-        req = None
-        try:
-            req = json.loads(line)
-            res = handle_request(req)
-            if res is not None:
-                sys.stdout.write(json.dumps(res, ensure_ascii=False) + "\n")
-                sys.stdout.flush()
-        except Exception as e:
-            sys.stderr.write(f"Erro no MCP: {e}\n")
-            sys.stderr.flush()
-            # sem resposta o cliente MCP fica pendurado até o timeout
-            rid = req.get("id") if isinstance(req, dict) else None
-            if rid is not None:
-                sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": rid, "error": {"code": -32603, "message": str(e)}}) + "\n")
-                sys.stdout.flush()
+    with ThreadPoolExecutor(max_workers=_MAX_PARALLEL_SUBAGENTS) as rpc_pool:
+        while True:
+            line = sys.stdin.readline()
+            if not line:
+                break
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                peek = json.loads(line)
+            except Exception:
+                _dispatch_line(line)
+                continue
+            # tools/call roda em paralelo para permitir múltiplos fcf_call_subagent simultâneos
+            if isinstance(peek, dict) and peek.get("method") == "tools/call":
+                rpc_pool.submit(_dispatch_line, line)
+            else:
+                _dispatch_line(line)
 
 if __name__ == "__main__":
     main()

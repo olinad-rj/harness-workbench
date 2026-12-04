@@ -3,7 +3,7 @@ from PyInstaller.utils.hooks import collect_all
 
 datas = [('ui', 'ui'), ('model_template.json', '.'), ('mcp_multiagent.py', '.'), ('mcp_pc_control.py', '.')] 
 binaries = []
-hiddenimports = ['pythonnet', 'clr', 'clr_loader', 'win32crypt', 'win32api', 'harness.opencode_auth', 'harness.hermes_auth', 'harness.deepai_auth', 'cryptography', 'mcp_multiagent', 'mcp_pc_control']
+hiddenimports = ['pythonnet', 'clr', 'clr_loader', 'win32crypt', 'win32api', 'harness.opencode_auth', 'harness.opencode_sidecar', 'harness.hermes_auth', 'harness.deepai_auth', 'cryptography', 'mcp_multiagent', 'mcp_pc_control']
 tmp_ret = collect_all('webview')
 datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
 

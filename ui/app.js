@@ -30,6 +30,14 @@ document.addEventListener("change", (e) => {
 });
 
 document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") {
+    const openModalEl = document.querySelector(".modal-overlay.open");
+    if (openModalEl) {
+      e.preventDefault();
+      closeModal(openModalEl.id);
+      return;
+    }
+  }
   if (e.target.matches("[data-key-activate]") && (e.key === "Enter" || e.key === " ")) {
     e.preventDefault();
     e.target.click();
@@ -86,6 +94,8 @@ document.addEventListener("keydown", (e) => {
 
     // Cache persistente dos status de teste de cada modelo (latência, ok, err)
     const testResultsCache = {};
+    const lastCheckboxRenderKey = {};
+    let lastSuperOrderKey = null;
     let lastTokenHtml = "";
     let lastChainKey = null;
     let currentSuperChain = [];
@@ -99,10 +109,15 @@ document.addEventListener("keydown", (e) => {
       deepai: "#22D3EE"      // DeepAI Code cyan
     };
 
-    function renderSuperOrderList(chain) {
+    function renderSuperOrderList(chain, force = false) {
       currentSuperChain = chain || [];
       const container = document.getElementById("superOrderList");
       if (!container) return;
+      if (!force && container.querySelector(".dragging")) return;
+      const orderKey = currentSuperChain.map(i => `${i.key}:${i.name}:${i.ctx}`).join("|");
+      if (!force && orderKey === lastSuperOrderKey) return;
+      lastSuperOrderKey = orderKey;
+      const prevScroll = container.scrollTop;
       container.innerHTML = "";
 
       if (currentSuperChain.length === 0) {
@@ -198,6 +213,7 @@ document.addEventListener("keydown", (e) => {
 
         container.appendChild(row);
       });
+      container.scrollTop = prevScroll;
     }
 
     async function moveSuperItem(fromIndex, direction) {
@@ -209,7 +225,7 @@ document.addEventListener("keydown", (e) => {
     async function reorderSuperChain(fromIndex, toIndex) {
       const item = currentSuperChain.splice(fromIndex, 1)[0];
       currentSuperChain.splice(toIndex, 0, item);
-      renderSuperOrderList(currentSuperChain);
+      renderSuperOrderList(currentSuperChain, true);
 
       const keysOrder = currentSuperChain.map(i => i.key);
       const firstShort = currentSuperChain[0] ? currentSuperChain[0].name.split(' ')[0] : '';
@@ -240,8 +256,16 @@ document.addEventListener("keydown", (e) => {
     function renderCheckboxes(containerId, provider, catalogItems, selectedIds) {
       const cont = document.getElementById(containerId);
       if (!cont) return;
+      const items = catalogItems || [];
+      const renderKey = items.map(i => {
+        const c = testResultsCache[`${provider}:${i.id}`];
+        return `${i.id}:${i.name}:${selectedIds.includes(i.id) ? 1 : 0}:${i.custom ? 1 : 0}:${i.discovered ? 1 : 0}:${c ? c.className + ':' + c.text : ''}`;
+      }).join("|");
+      if (lastCheckboxRenderKey[containerId] === renderKey) return;
+      lastCheckboxRenderKey[containerId] = renderKey;
+      const prevScroll = cont.scrollTop;
       cont.innerHTML = "";
-      (catalogItems || []).forEach(item => {
+      items.forEach(item => {
         const row = document.createElement("div");
         row.className = "model-item";
         const pubId = item.id.startsWith(provider + "/") ? item.id : `${provider}/${item.id}`;
@@ -256,8 +280,13 @@ document.addEventListener("keydown", (e) => {
         chk.checked = selectedIds.includes(item.id);
         chk.onchange = async () => {
           setConsole(`Atualizando ${item.name}...`, "normal");
-          await window.pywebview.api.toggle_model(provider, item.id, chk.checked);
-          setConsole(`Modelo ${chk.checked ? 'incluído' : 'removido'}.`, "ok");
+          const res = await window.pywebview.api.toggle_model(provider, item.id, chk.checked);
+          if (res && res.success === false) {
+            chk.checked = !chk.checked;
+            setConsole(`Erro ao atualizar ${item.name}: ${res.message || "falha"}`, "err");
+          } else {
+            setConsole(`Modelo ${chk.checked ? 'incluído' : 'removido'}.`, "ok");
+          }
           refreshState();
         };
 
@@ -351,6 +380,7 @@ document.addEventListener("keydown", (e) => {
         row.appendChild(rightWrap);
         cont.appendChild(row);
       });
+      cont.scrollTop = prevScroll;
     }
 
     async function testProviderBatch(provider) {
@@ -587,7 +617,7 @@ document.addEventListener("keydown", (e) => {
           const prov = (r.provider || "nvidia").toLowerCase();
           const sharePct = totalTokens > 0 ? Math.round((r.total / totalTokens) * 100) : 0;
           const provColor = PROVIDER_COLORS[prov] || "#9A9A9A";
-          const shortName = (r.name || r.model || "").replace(/^(nvidia|openrouter|hermes|opencode|nous)\//, "");
+          const shortName = (r.name || r.model || "").replace(/^(nvidia|openrouter|hermes|opencode|nous|deepai)\//, "");
           
           let latDisplay = `<span style="color:var(--text-faint); font-size:11px;">--</span>`;
           if (r.latency !== null) {
@@ -1421,6 +1451,8 @@ document.addEventListener("keydown", (e) => {
     window.addEventListener('pywebviewready', () => {
       refreshState();
       discoverModelsFor(null, true);
-      setInterval(refreshState, 6000);
+      setInterval(() => {
+        if (!document.hidden) refreshState();
+      }, 6000);
     });
   

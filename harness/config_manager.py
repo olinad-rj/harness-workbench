@@ -11,6 +11,7 @@ import json
 import re
 import os
 import tempfile
+import threading
 from pathlib import Path
 from typing import Any, Optional
 
@@ -83,6 +84,55 @@ AVAILABLE_MODELS = {
 MANUAL_PROVIDERS = ("nvidia", "openrouter")
 _BASE_MODELS = {p: list(AVAILABLE_MODELS.get(p, [])) for p in MANUAL_PROVIDERS}
 MODEL_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/:+-]{2,119}$")
+
+REASONING_EFFORT_ORDER = ("low", "medium", "high", "xhigh")
+REASONING_EFFORT_DESCRIPTIONS = {
+    "low": "Fast responses with lighter reasoning",
+    "medium": "Balances speed and reasoning depth for everyday tasks",
+    "high": "Greater reasoning depth for complex problems",
+    "xhigh": "Extra high reasoning depth for complex problems",
+}
+_EXTENDED_EFFORT_RE = re.compile(
+    r"(gpt-5|gpt-6|codex|(^|[-_/])o[134]([-_.:/]|$)|claude|gemini|nemotron|deepseek|qwen|glm|minimax|mimo|inkling|longcat|big-pickle|kimi|step|grok)",
+    re.IGNORECASE,
+)
+_BASIC_EFFORT_RE = re.compile(
+    r"(reasoning|thinking|(^|[-_/])r1([-_.:/]|$)|laguna|muse|glyph|cyber|beam|space-bunny|north)",
+    re.IGNORECASE,
+)
+
+
+def infer_model_efforts(model_id: str, raw: Optional[dict[str, Any]] = None) -> list[str]:
+    """Descobre automaticamente os níveis de reasoning effort suportados por um modelo."""
+    if isinstance(raw, dict):
+        explicit = raw.get("efforts") or raw.get("reasoning_efforts") or raw.get("supported_reasoning_levels")
+        if isinstance(explicit, list):
+            out = []
+            for item in explicit:
+                val = item.get("effort") if isinstance(item, dict) else item
+                if isinstance(val, str):
+                    norm = val.strip().lower()
+                    if norm in REASONING_EFFORT_DESCRIPTIONS and norm not in out:
+                        out.append(norm)
+            if out:
+                return [e for e in REASONING_EFFORT_ORDER if e in out]
+        if raw.get("reasoning") is False:
+            return []
+        params = raw.get("supported_parameters")
+        has_param = isinstance(params, list) and any(
+            str(p).lower() in ("reasoning", "include_reasoning", "reasoning_effort") for p in params
+        )
+        if raw.get("reasoning") is True or has_param:
+            if _EXTENDED_EFFORT_RE.search(model_id or ""):
+                return list(REASONING_EFFORT_ORDER)
+            return ["low", "medium", "high"]
+
+    mid = str(model_id or "")
+    if _EXTENDED_EFFORT_RE.search(mid):
+        return list(REASONING_EFFORT_ORDER)
+    if _BASIC_EFFORT_RE.search(mid):
+        return ["low", "medium", "high"]
+    return []
 
 
 def apply_manual_models(cfg: dict[str, Any]) -> None:
@@ -225,7 +275,11 @@ def discover_provider_models(
                 "max_out": 32768,
                 "tier": 5,
                 "discovered": True,
+                "efforts": infer_model_efforts(model_id, raw),
             }
+            modalities = raw.get("input") or (raw.get("architecture") or {}).get("input_modalities") or []
+            if isinstance(modalities, list) and "image" in modalities:
+                entry["vision"] = True
             existing_ids.add(model_id)
             discovered_list.append(entry)
             prov_added.append(entry)
@@ -374,7 +428,24 @@ def _read_app_config() -> dict[str, Any]:
         raise RuntimeError("Configuracao ilegivel; arquivo preservado: " + str(CONFIG_FILE)) from exc
 
 
+_CONFIG_LOCK = threading.RLock()
+_USAGE_LOCK = threading.Lock()
 _config_cache: dict[str, Any] = {"stamp": None, "data": None}
+
+
+def _atomic_write_text(path: Path, text: str, prefix: str = "tmp.") -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_file = tempfile.mkstemp(dir=path.parent, prefix=prefix, suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.replace(tmp_file, path)
+    finally:
+        if os.path.exists(tmp_file):
+            try:
+                os.unlink(tmp_file)
+            except OSError:
+                pass
 
 
 def _config_stamp() -> Optional[tuple[str, int, int]]:
@@ -387,17 +458,16 @@ def _config_stamp() -> Optional[tuple[str, int, int]]:
 
 def load_app_config() -> dict[str, Any]:
     """Devolve uma cópia da configuração; o arquivo só é lido e decifrado quando muda."""
-    stamp = _config_stamp()
-    if stamp is None or _config_cache["stamp"] != stamp:
-        data = _read_app_config()
-        _config_cache.update(stamp=_config_stamp(), data=data)
-        return copy.deepcopy(data)
-    return copy.deepcopy(_config_cache["data"])
+    with _CONFIG_LOCK:
+        stamp = _config_stamp()
+        if stamp is None or _config_cache["stamp"] != stamp:
+            data = _read_app_config()
+            _config_cache.update(stamp=_config_stamp(), data=data)
+            return copy.deepcopy(data)
+        return copy.deepcopy(_config_cache["data"])
 
 
 def save_app_config(cfg: dict[str, Any]) -> None:
-    APP_DIR.mkdir(parents=True, exist_ok=True)
-    
     # Clona para criptografar as chaves antes de persistir em disco
     disk_cfg = json.loads(json.dumps(cfg))
     provs = disk_cfg.get("providers", {})
@@ -407,20 +477,11 @@ def save_app_config(cfg: dict[str, Any]) -> None:
         for secret_field in ("apiKey", "refreshToken", "sidecarPassword", "deviceSecret", "deviceIdentity", "connectToken"):
             if isinstance(p_data, dict) and secret_field in p_data and isinstance(p_data[secret_field], str):
                 p_data[secret_field] = _encrypt_secret(p_data[secret_field])
-            
+
     text = json.dumps(disk_cfg, indent=2, ensure_ascii=False) + "\n"
-    fd, tmp_file = tempfile.mkstemp(dir=APP_DIR, prefix="cfg.", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(text)
-        os.replace(tmp_file, CONFIG_FILE)
+    with _CONFIG_LOCK:
+        _atomic_write_text(CONFIG_FILE, text, prefix="cfg.")
         _config_cache.update(stamp=None, data=None)
-    finally:
-        if os.path.exists(tmp_file):
-            try:
-                os.unlink(tmp_file)
-            except OSError:
-                pass
 
 
 def format_ctx_label(ctx: int) -> str:
@@ -454,6 +515,8 @@ def get_provider_targets(prov: str, selected_ids: Optional[list[str]] = None) ->
                 "ctx": item["ctx"],
                 "max_out": item.get("max_out", 32768),
                 "tier": item["tier"],
+                "efforts": list(item["efforts"]) if isinstance(item.get("efforts"), list) else infer_model_efforts(item["id"], item),
+                "vision": item.get("vision"),
                 "key": f"{prov}::{item['id']}",
                 "prov_key": prov
             })
@@ -623,38 +686,38 @@ def get_token_usage() -> dict[str, Any]:
     return data
 
 def record_token_usage(provider: str, model: str, input_tokens: int = 0, output_tokens: int = 0) -> dict[str, Any]:
-    """Registra uma requisição e incrementa a contagem de tokens."""
-    usage = get_token_usage()
-    in_tok = max(0, int(input_tokens or 0))
-    out_tok = max(0, int(output_tokens or 0))
-    total = in_tok + out_tok
-    prov_key = "hermes" if provider == "nous" else provider
+    """Registra uma requisição e incrementa a contagem de tokens (thread-safe + escrita atômica)."""
+    with _USAGE_LOCK:
+        usage = get_token_usage()
+        in_tok = max(0, int(input_tokens or 0))
+        out_tok = max(0, int(output_tokens or 0))
+        total = in_tok + out_tok
+        prov_key = "hermes" if provider == "nous" else provider
 
-    usage["total_requests"] = usage.get("total_requests", 0) + 1
-    usage["total_input_tokens"] = usage.get("total_input_tokens", 0) + in_tok
-    usage["total_output_tokens"] = usage.get("total_output_tokens", 0) + out_tok
-    usage["total_tokens"] = usage.get("total_tokens", 0) + total
+        usage["total_requests"] = usage.get("total_requests", 0) + 1
+        usage["total_input_tokens"] = usage.get("total_input_tokens", 0) + in_tok
+        usage["total_output_tokens"] = usage.get("total_output_tokens", 0) + out_tok
+        usage["total_tokens"] = usage.get("total_tokens", 0) + total
 
-    by_prov = usage.setdefault("by_provider", {})
-    by_prov[prov_key] = by_prov.get(prov_key, 0) + total
+        by_prov = usage.setdefault("by_provider", {})
+        by_prov[prov_key] = by_prov.get(prov_key, 0) + total
 
-    by_mod = usage.setdefault("by_model", {})
-    clean_mod = model.removeprefix("opencode/").removeprefix("nvidia/").removeprefix("openrouter/").removeprefix("hermes/").removeprefix("nous/").removeprefix("deepai/")
-    if clean_mod.lower() in ("ok", "fail", "empty", "truncated", "test"):
+        by_mod = usage.setdefault("by_model", {})
+        clean_mod = model.removeprefix("opencode/").removeprefix("nvidia/").removeprefix("openrouter/").removeprefix("hermes/").removeprefix("nous/").removeprefix("deepai/")
+        if clean_mod.lower() in ("ok", "fail", "empty", "truncated", "test"):
+            return usage
+        mod_stats = by_mod.setdefault(clean_mod, {"input": 0, "output": 0, "total": 0, "requests": 0, "provider": prov_key})
+        mod_stats["input"] += in_tok
+        mod_stats["output"] += out_tok
+        mod_stats["total"] += total
+        mod_stats["requests"] += 1
+        mod_stats["provider"] = prov_key
+
+        try:
+            _atomic_write_text(USAGE_FILE, json.dumps(usage, indent=2, ensure_ascii=False), prefix="usage.")
+        except Exception:
+            pass
         return usage
-    mod_stats = by_mod.setdefault(clean_mod, {"input": 0, "output": 0, "total": 0, "requests": 0, "provider": prov_key})
-    mod_stats["input"] += in_tok
-    mod_stats["output"] += out_tok
-    mod_stats["total"] += total
-    mod_stats["requests"] += 1
-    mod_stats["provider"] = prov_key
-
-    try:
-        USAGE_FILE.parent.mkdir(parents=True, exist_ok=True)
-        USAGE_FILE.write_text(json.dumps(usage, indent=2, ensure_ascii=False), encoding="utf-8")
-    except Exception:
-        pass
-    return usage
 
 def reset_token_usage() -> dict[str, Any]:
     """Reseta todos os contadores de tokens para zero."""
@@ -666,11 +729,11 @@ def reset_token_usage() -> dict[str, Any]:
         "by_model": {},
         "by_provider": {"nvidia": 0, "openrouter": 0, "hermes": 0, "opencode": 0, "deepai": 0}
     }
-    try:
-        USAGE_FILE.parent.mkdir(parents=True, exist_ok=True)
-        USAGE_FILE.write_text(json.dumps(blank, indent=2), encoding="utf-8")
-    except Exception:
-        pass
+    with _USAGE_LOCK:
+        try:
+            _atomic_write_text(USAGE_FILE, json.dumps(blank, indent=2), prefix="usage.")
+        except Exception:
+            pass
     return blank
 
 

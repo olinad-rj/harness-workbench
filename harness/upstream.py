@@ -28,6 +28,34 @@ def provider_key(target_desc: str) -> str:
 
 _REASONING_REPLAY_MODELS = ("deepseek", "minimax", "glm", "kimi", "mimo", "step")
 _STRIP_CHAT_FIELDS = ("access_programs", "prompt_cache_key", "service_tier", "safety_identifier", "store", "include", "reasoning")
+_REASONING_PARAM_HINTS = ("reasoning", "effort", "chat_template_kwargs", "unknown field", "extra_forbidden", "unrecognized", "unsupported")
+
+
+def extract_reasoning_effort(payload: dict[str, Any]) -> Optional[str]:
+    """Extrai o nível de reasoning effort da Responses API ou Chat Completions."""
+    raw = payload.get("reasoning_effort")
+    if not raw:
+        r = payload.get("reasoning")
+        if isinstance(r, dict):
+            raw = r.get("effort")
+        elif isinstance(r, str):
+            raw = r
+    if isinstance(raw, str) and raw.strip():
+        return raw.strip().lower()
+    return None
+
+
+def is_reasoning_param_error(status_code: Optional[int], err_msg: str) -> bool:
+    """True quando o provedor rejeitou os campos de reasoning/effort com HTTP 400/422."""
+    if status_code not in (400, 422):
+        return False
+    low = (err_msg or "").lower()
+    return any(h in low for h in _REASONING_PARAM_HINTS)
+
+
+def strip_reasoning_params(payload: dict[str, Any]) -> dict[str, Any]:
+    """Remove campos de reasoning/effort para retry gracioso em modelos que não os aceitam."""
+    return {k: v for k, v in payload.items() if k not in ("reasoning", "reasoning_effort", "chat_template_kwargs")}
 
 
 def get_opencode_config() -> dict[str, Any]:
@@ -84,7 +112,26 @@ def prepare_request(endpoint: str, api_key: str, payload: dict[str, Any], target
         "Authorization": f"Bearer {api_key}",
         "User-Agent": "FreeCodexFallback",
     }
+    effort = extract_reasoning_effort(payload)
     payload = {k: v for k, v in payload.items() if k not in _STRIP_CHAT_FIELDS}
+    if effort:
+        if "openrouter" in endpoint:
+            or_map = {"none": "none", "minimal": "low", "low": "low", "medium": "medium", "high": "high", "xhigh": "xhigh", "max": "xhigh", "ultra": "xhigh"}
+            payload.pop("reasoning_effort", None)
+            payload["reasoning"] = {"effort": or_map.get(effort, "medium")}
+        elif "nvidia" in endpoint or target_desc.startswith("nvidia/"):
+            if effort == "none":
+                payload.pop("reasoning_effort", None)
+                payload["chat_template_kwargs"] = {**(payload.get("chat_template_kwargs") or {}), "enable_thinking": False}
+            else:
+                nv_map = {"minimal": "low", "low": "low", "medium": "medium", "high": "high", "xhigh": "high", "max": "high", "ultra": "high"}
+                payload["reasoning_effort"] = nv_map.get(effort, "medium")
+        else:
+            if effort == "none":
+                payload.pop("reasoning_effort", None)
+            else:
+                std_map = {"minimal": "low", "low": "low", "medium": "medium", "high": "high", "xhigh": "high", "max": "high", "ultra": "high"}
+                payload["reasoning_effort"] = std_map.get(effort, "medium")
     model_lower = str(payload.get("model", "") or target_desc).lower()
     if any(tag in model_lower for tag in _REASONING_REPLAY_MODELS) and isinstance(payload.get("messages"), list):
         patched_msgs = []
@@ -103,21 +150,19 @@ def prepare_request(endpoint: str, api_key: str, payload: dict[str, Any], target
         headers["X-DeepAI-Code-Theos"] = "8"
         headers["X-DeepAI-Code-Instance"] = secrets.token_hex(16)
     elif "opencode" in endpoint or target_desc.startswith("opencode/"):
-        from harness.opencode_auth import prepare_opencode_payload
         # Detecta modo sidecar vs cloud
         sidecar_base = get_opencode_sidecar_base_url()
-        if sidecar_base:
-            # Modo sidecar: usa Basic Auth, endpoint diferente
-            headers = {"Authorization": get_opencode_auth_headers().get("Authorization", "")}
-            # Remove Authorization Bearer se presente
-            headers.pop("Authorization", None)
-            headers.update({"Authorization": get_opencode_auth_headers().get("Authorization", "")})
+        if sidecar_base and endpoint.startswith(sidecar_base):
+            headers = {
+                "Content-Type": "application/json",
+                "User-Agent": "OpenCode/2.1.4 (Electron; Node.js 20.x)",
+                **get_opencode_auth_headers(),
+            }
         else:
-            # Cloud mode
-            from harness.opencode_auth import build_opencode_headers
+            from harness.opencode_auth import build_opencode_headers, prepare_opencode_payload
             org_id = load_app_config().get("providers", {}).get("opencode", {}).get("orgId", "")
             headers = build_opencode_headers(api_key, org_id)
-        payload = prepare_opencode_payload(payload)
+            payload = prepare_opencode_payload(payload)
     return headers, payload
 
 

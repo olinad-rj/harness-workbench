@@ -1,8 +1,24 @@
 # Harness Workbench
 
-Versão 1.0.1.
+Versão 1.0.3.
 
-Proxy local de failover entre provedores gratuitos (NVIDIA NIM, OpenRouter, Nous Hermes, OpenCode Zen), com interface desktop em pywebview.
+Proxy local de failover entre provedores gratuitos (NVIDIA NIM, OpenRouter, Nous Hermes, OpenCode Zen, DeepAI Code), com interface desktop em pywebview.
+
+### Novidades e Correções da Versão 1.0.3
+
+- **Reasoning Efforts + Descoberta Automática**:
+  - `config_manager.py`, `deepai_auth.py`, `hermes_auth.py`, `opencode_auth.py`: descoberta automática dos níveis de `reasoning effort` (e visão) via metadados `/models` + heurística de família.
+  - `codex_sync.py`: exposição automática de `supported_reasoning_levels`, `default_reasoning_level` e `supports_reasoning_effort_updates` no `fcf-catalog.json` para fallbacks e modelos puros.
+  - `routing.py`, `proxy_server.py`, `upstream.py`: priorização estável na cadeia de fallback pelo effort desejado (pulando para modelos compatíveis e caindo para o effort mais próximo disponível), tradução por provedor e retry gracioso sem parâmetros de reasoning em caso de HTTP 400/422.
+- **Integração Codex e Estabilidade**:
+  - `codex_sync.py`: correção de `UnicodeDecodeError` no `netstat -ano` em Windows pt-BR, encerramento em árvore (`/T`) de instâncias antigas do proxy e inclusão de `deepai/` no catálogo/restauração.
+  - `app_webview.py`: fechar a janela do Workbench mantém o proxy ativo para Codex e DeepSeek Harness.
+  - `proxy_server.py`: propagação de `context_length_exceeded` (HTTP 400) ao estourar a janela de contexto, `zstandard` opcional no import e correção do roteamento OpenCode sidecar/cloud.
+  - `config_manager.py`: locks e escrita atômica em `config.json` e `usage.json`.
+- **MCP Multi-Agentes (`mcp_multiagent.py`)**:
+  - Inclusão do provedor `deepai`, balanceamento apenas entre provedores ativos, suporte a `effort`, até 16 subagentes simultâneos e despacho concorrente de `tools/call`.
+- **Interface (`ui/app.js`)**:
+  - Fechamento de modais com `Esc`, preservação de scroll/arrasto durante refresh periódico e pausa do polling com a janela oculta.
 
 ### Novidades e Correções da Versão 1.0.1
 

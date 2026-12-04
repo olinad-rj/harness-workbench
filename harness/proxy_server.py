@@ -19,21 +19,33 @@ import uuid
 import io
 import gzip
 import zlib
-import zstandard
+try:
+    import zstandard
+except ImportError:
+    zstandard = None
 from urllib.parse import urlsplit
 from harness.responses_bridge import ResponseBridge, stream_chunks, translate_tools, normalize_tool_arguments
 from harness.websocket_bridge import serve_websocket
 from harness.compaction_bridge import expand_input, serve_compaction
-from harness.routing import resolve_target_chain
+from harness.routing import prioritize_targets_for_effort, resolve_target_chain
 from harness.translate import parse_responses_to_chat_messages
 from harness.streaming import ToolCallBuffer, sse_data
-from harness.upstream import PROVIDER_ENDPOINTS, format_error_detail, prepare_request, provider_key, read_http_error
+from harness.upstream import (
+    PROVIDER_ENDPOINTS,
+    extract_reasoning_effort,
+    format_error_detail,
+    is_reasoning_param_error,
+    prepare_request,
+    provider_key,
+    read_http_error,
+    strip_reasoning_params,
+)
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from typing import Any, Dict, Optional
 
 from harness.config_manager import load_app_config, get_exposed_api_models
 
-PROXY_VERSION = "1.0.1"
+PROXY_VERSION = "1.0.3"
 
 
 class ThreadingHTTPServer(socketserver.ThreadingMixIn, HTTPServer):
@@ -130,6 +142,8 @@ class ProxyRequestHandler(BaseHTTPRequestHandler):
         try:
             encoding = self.headers.get('Content-Encoding', 'identity').lower().strip()
             if encoding == 'zstd':
+                if zstandard is None:
+                    raise ValueError('Content-Encoding zstd indisponivel (instale zstandard)')
                 with zstandard.ZstdDecompressor().stream_reader(io.BytesIO(post_body)) as reader:
                     post_body = reader.read(32 * 1024 * 1024 + 1)
             elif encoding == 'gzip':
@@ -253,12 +267,41 @@ class ProxyRequestHandler(BaseHTTPRequestHandler):
             self.close_connection = True
             return False
 
+    def _resolve_target_endpoint(self, prov: str, app_cfg: dict[str, Any]) -> tuple[Optional[str], str]:
+        """Resolve (endpoint, api_key) para um provedor; retorna (None, '') se não autenticado."""
+        cfg_prov_key = "hermes" if prov == "nous" else prov
+        prov_cfg = app_cfg.get("providers", {}).get(cfg_prov_key, {})
+        api_key = prov_cfg.get("apiKey", "")
+
+        if cfg_prov_key == "hermes":
+            try:
+                from harness.hermes_auth import ensure_valid_hermes_token
+                api_key = ensure_valid_hermes_token(app_cfg)
+            except Exception:
+                pass
+        elif cfg_prov_key == "opencode":
+            if prov_cfg.get("authMode") == "sidecar" and prov_cfg.get("sidecarPort") and prov_cfg.get("sessionId"):
+                endpoint = f"http://127.0.0.1:{prov_cfg['sidecarPort']}/api/session/{prov_cfg['sessionId']}/prompt"
+                return endpoint, ""
+            try:
+                from harness.opencode_auth import ensure_valid_opencode_token
+                api_key = ensure_valid_opencode_token(app_cfg)
+            except Exception:
+                pass
+
+        if not api_key:
+            return None, ""
+        base = prov_cfg.get("baseUrl")
+        endpoint = base.rstrip("/") + "/chat/completions" if base else PROVIDER_ENDPOINTS[prov]
+        return endpoint, api_key
+
     def _handle_chat_completions(self, payload: dict[str, Any]):
         requested_model = payload.get("model", "super/fallback")
         app_cfg = load_app_config()
         is_stream = bool(payload.get("stream", False))
 
-        targets = resolve_target_chain(requested_model, app_cfg)
+        requested_effort = extract_reasoning_effort(payload)
+        targets = prioritize_targets_for_effort(resolve_target_chain(requested_model, app_cfg), requested_effort)
         if not targets:
             self._send_json_error(
                 503,
@@ -274,59 +317,19 @@ class ProxyRequestHandler(BaseHTTPRequestHandler):
             if prov in self._failed_providers:
                 continue
             model_id = target["model"]
-            cfg_prov_key = "hermes" if prov == "nous" else prov
-            api_key = app_cfg.get("providers", {}).get(cfg_prov_key, {}).get("apiKey", "")
-            if cfg_prov_key == "hermes":
-                try:
-                    from harness.hermes_auth import ensure_valid_hermes_token
-                    api_key = ensure_valid_hermes_token(app_cfg)
-                except Exception:
-                    pass
-            elif cfg_prov_key == "opencode":
-                # Verifica se está em modo sidecar
-                from harness.opencode_sidecar import get_opencode_status
-                opencode_status = get_opencode_status(app_cfg)
-                if opencode_status.get("authMode") == "sidecar" and opencode_status.get("sidecarPort"):
-                    # Modo sidecar: usa porta local e senha do sidecar
-                    api_key = ""  # Sidecar usa Basic Auth, não Bearer
-                else:
-                    # Modo cloud (original)
-                    try:
-                        from harness.opencode_auth import ensure_valid_opencode_token
-                        api_key = ensure_valid_opencode_token(app_cfg)
-                    except Exception:
-                        pass
-            
-            if not api_key:
+            endpoint, api_key = self._resolve_target_endpoint(prov, app_cfg)
+            if not endpoint:
                 continue
 
             target_payload = dict(payload)
             target_payload["model"] = model_id.removeprefix("opencode/") if prov == "opencode" else model_id
-            # Não injeta limite arbitrário de max_tokens se o cliente não especificou;
-            # deixa o modelo usar sua capacidade máxima real de contexto/geração.
-            
-            # Determina endpoint baseado no modo (sidecar vs cloud)
-            opencode_status = {}
-            if prov == "opencode":
-                from harness.opencode_sidecar import get_opencode_status
-                opencode_status = get_opencode_status(app_cfg)
-            if prov == "opencode" and opencode_status.get("authMode") == "sidecar" and opencode_status.get("sidecarPort"):
-                # Modo sidecar: endpoint local com session_id
-                session_id = app_cfg.get("providers", {}).get("opencode", {}).get("sessionId", "")
-                if not session_id:
-                    # Tenta obter session_id do status
-                    from harness.opencode_sidecar import get_opencode_status
-                    status = get_opencode_status(app_cfg)
-                    session_id = status.get("sessionId", "")
-                if session_id:
-                    endpoint = f"http://127.0.0.1:{opencode_status.get('sidecarPort')}/api/session/{session_id}/prompt"
-                else:
-                    # Fallback para cloud se não tem session_id
-                    base = app_cfg.get('providers', {}).get(cfg_prov_key, {}).get('baseUrl')
-                    endpoint = base.rstrip('/') + '/chat/completions' if base else PROVIDER_ENDPOINTS[prov]
-            else:
-                base = app_cfg.get('providers', {}).get(cfg_prov_key, {}).get('baseUrl')
-                endpoint = base.rstrip('/') + '/chat/completions' if base else PROVIDER_ENDPOINTS[prov]
+            resolved_eff = target.get("resolved_effort")
+            if resolved_eff:
+                target_payload.pop("reasoning", None)
+                target_payload["reasoning_effort"] = resolved_eff
+            elif requested_effort:
+                target_payload.pop("reasoning", None)
+                target_payload.pop("reasoning_effort", None)
 
             success = self._forward_chat_request(
                 endpoint=endpoint,
@@ -339,7 +342,7 @@ class ProxyRequestHandler(BaseHTTPRequestHandler):
                 return
 
         last_error = getattr(self, "_last_failover_err", "Falha de comunicacao com os provedores")
-        self._send_json_error(503, f"Todos os modelos do fallback falharam. Ultimo erro: {last_error}")
+        self._send_failover_exhausted(last_error, "Todos os modelos do fallback falharam")
 
     def _handle_responses_api(self, payload: dict[str, Any]):
         """Manipula requisições da Responses API nativa do Codex Desktop e emite SSE compatível."""
@@ -347,7 +350,8 @@ class ProxyRequestHandler(BaseHTTPRequestHandler):
         app_cfg = load_app_config()
         is_stream = bool(payload.get("stream", True)) # Padrão do Codex é streaming
 
-        targets = resolve_target_chain(requested_model, app_cfg)
+        requested_effort = extract_reasoning_effort(payload)
+        targets = prioritize_targets_for_effort(resolve_target_chain(requested_model, app_cfg), requested_effort)
         if not targets:
             self._send_json_error(
                 503,
@@ -370,30 +374,8 @@ class ProxyRequestHandler(BaseHTTPRequestHandler):
             if prov in self._failed_providers:
                 continue
             model_id = target["model"]
-            cfg_prov_key = "hermes" if prov == "nous" else prov
-            api_key = app_cfg.get("providers", {}).get(cfg_prov_key, {}).get("apiKey", "")
-            if cfg_prov_key == "hermes":
-                try:
-                    from harness.hermes_auth import ensure_valid_hermes_token
-                    api_key = ensure_valid_hermes_token(app_cfg)
-                except Exception:
-                    pass
-            elif cfg_prov_key == "opencode":
-                # Verifica se está em modo sidecar
-                from harness.opencode_sidecar import get_opencode_status
-                opencode_status = get_opencode_status(app_cfg)
-                if opencode_status.get("authMode") == "sidecar" and opencode_status.get("sidecarPort"):
-                    # Modo sidecar: usa porta local e senha do sidecar
-                    api_key = ""  # Sidecar usa Basic Auth, não Bearer
-                else:
-                    # Modo cloud (original)
-                    try:
-                        from harness.opencode_auth import ensure_valid_opencode_token
-                        api_key = ensure_valid_opencode_token(app_cfg)
-                    except Exception:
-                        pass
-
-            if not api_key:
+            endpoint, api_key = self._resolve_target_endpoint(prov, app_cfg)
+            if not endpoint:
                 continue
 
             chat_payload: dict[str, Any] = {
@@ -413,31 +395,11 @@ class ProxyRequestHandler(BaseHTTPRequestHandler):
             chat_payload['_raw_input'] = [{'role': 'user', 'content': raw_in}] if isinstance(raw_in, str) else (list(raw_in) if isinstance(raw_in, list) else [])
             if "temperature" in payload:
                 chat_payload["temperature"] = payload["temperature"]
+            resolved_eff = target.get("resolved_effort")
+            if resolved_eff:
+                chat_payload["reasoning_effort"] = resolved_eff
             max_out = payload.get("max_tokens") or payload.get("max_output_tokens")
             chat_payload["max_tokens"] = max_out if max_out is not None else 8192
-
-            # Determina endpoint baseado no modo (sidecar vs cloud)
-            opencode_status = {}
-            if prov == "opencode":
-                from harness.opencode_sidecar import get_opencode_status
-                opencode_status = get_opencode_status(app_cfg)
-            if prov == "opencode" and opencode_status.get("authMode") == "sidecar" and opencode_status.get("sidecarPort"):
-                # Modo sidecar: endpoint local com session_id
-                session_id = app_cfg.get("providers", {}).get("opencode", {}).get("sessionId", "")
-                if not session_id:
-                    # Tenta obter session_id do status
-                    from harness.opencode_sidecar import get_opencode_status
-                    status = get_opencode_status(app_cfg)
-                    session_id = status.get("sessionId", "")
-                if session_id:
-                    endpoint = f"http://127.0.0.1:{opencode_status.get('sidecarPort')}/api/session/{session_id}/prompt"
-                else:
-                    # Fallback para cloud se não tem session_id
-                    base = app_cfg.get('providers', {}).get(cfg_prov_key, {}).get('baseUrl')
-                    endpoint = base.rstrip('/') + '/chat/completions' if base else PROVIDER_ENDPOINTS[prov]
-            else:
-                base = app_cfg.get('providers', {}).get(cfg_prov_key, {}).get('baseUrl')
-                endpoint = base.rstrip('/') + '/chat/completions' if base else PROVIDER_ENDPOINTS[prov]
 
             success = self._forward_responses_bridge(
                 endpoint=endpoint,
@@ -451,7 +413,7 @@ class ProxyRequestHandler(BaseHTTPRequestHandler):
                 return
 
         last_error = getattr(self, "_last_failover_err", "Falha de comunicacao com os provedores")
-        self._send_json_error(503, f"Todos os modelos do fallback falharam na Responses API. Ultimo erro: {last_error}")
+        self._send_failover_exhausted(last_error, "Todos os modelos do fallback falharam na Responses API")
 
     def _forward_chat_request(self, endpoint: str, api_key: str, payload: dict[str, Any], is_stream: bool, target_desc: str) -> bool:
         headers, payload = prepare_request(endpoint, api_key, payload, target_desc)
@@ -681,6 +643,8 @@ class ProxyRequestHandler(BaseHTTPRequestHandler):
 
         except urllib.error.HTTPError as e:
             err_msg = read_http_error(e)
+            if not self._stream_started and is_reasoning_param_error(e.code, err_msg) and any(k in payload for k in ("reasoning", "reasoning_effort", "chat_template_kwargs")):
+                return self._forward_chat_request(endpoint, api_key, strip_reasoning_params(payload), is_stream, target_desc)
             if e.code in (401, 403):
                 self._failed_providers.add(provider_key(target_desc))
             self._last_failover_err = f"{target_desc} falhou (HTTP {e.code}{format_error_detail(err_msg)})"
@@ -785,6 +749,9 @@ class ProxyRequestHandler(BaseHTTPRequestHandler):
         except Exception as exc:
             code = getattr(exc, 'code', None)
             err_msg = read_http_error(exc) if isinstance(exc, urllib.error.HTTPError) else ""
+            if not self._stream_started and is_reasoning_param_error(code, err_msg) and any(k in chat_payload for k in ("reasoning", "reasoning_effort", "chat_template_kwargs")):
+                retry_payload = {**strip_reasoning_params(chat_payload), '_custom_tools': custom, '_raw_input': raw_input_items}
+                return self._forward_responses_bridge(endpoint, api_key, retry_payload, requested_model, is_stream, target_desc)
             if code in (401, 403):
                 self._failed_providers.add(provider_key(target_desc))
             detail = format_error_detail(err_msg)
@@ -801,12 +768,19 @@ class ProxyRequestHandler(BaseHTTPRequestHandler):
             if upstream is not None:
                 upstream.close()
 
-    def _send_json_error(self, code: int, msg: str):
+    def _send_failover_exhausted(self, last_error: str, prefix: str):
+        low = last_error.lower()
+        if any(tag in low for tag in ("context window", "context_length_exceeded", "maximum context length", "too many tokens")):
+            self._send_json_error(400, f"{prefix}. Ultimo erro: {last_error}", error_code="context_length_exceeded")
+        else:
+            self._send_json_error(503, f"{prefix}. Ultimo erro: {last_error}")
+
+    def _send_json_error(self, code: int, msg: str, error_code: Optional[str] = None):
         err_body = json.dumps({
             "error": {
                 "message": msg,
-                "type": "free_codex_fallback_error",
-                "code": code
+                "type": "invalid_request_error" if error_code == "context_length_exceeded" else "free_codex_fallback_error",
+                "code": error_code or code
             }
         }).encode("utf-8")
         try:

@@ -308,6 +308,10 @@ class AppAPI:
             p_opencode = cfg.setdefault("providers", {}).setdefault("opencode", {})
             p_opencode["enabled"] = True
             p_opencode["apiKey"] = cred["token"]
+            if cred.get("refresh"):
+                p_opencode["refreshToken"] = cred["refresh"]
+            if cred.get("orgId"):
+                p_opencode["orgId"] = cred["orgId"]
             p_opencode["email"] = cred.get("email", "")
             p_opencode["authType"] = "OpenCode Native OAuth"
             if "selectedModels" not in p_opencode or not p_opencode["selectedModels"]:
@@ -726,7 +730,7 @@ def main():
         import ctypes
         ctypes.windll.user32.MessageBoxW(None, f'{e}\n\nDetalhes: {log_file}', 'Free Codex Fallback', 0x10)
     finally:
-        stop_old_proxy()
+        # O proxy tem ciclo de vida independente para manter Codex e DSH conectados apos fechar a UI.
         if lock_file is not None:
             lock_file.close()
 

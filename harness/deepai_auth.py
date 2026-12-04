@@ -447,11 +447,15 @@ def fetch_live_free_models(api_key: str = "") -> list[Dict[str, Any]]:
         mid = str(m.get("id") or "").strip()
         if not mid or mid == "gpt-oss-120b":
             continue
+        from harness.config_manager import infer_model_efforts
+        modalities = m.get("input") if isinstance(m.get("input"), list) else []
         models.append({
             "id": mid,
             "name": str(m.get("name") or mid).strip()[:80],
             "ctx": int(m.get("contextWindow") or 131072),
             "max_out": int(m.get("maxTokens") or 32768),
             "tier": 1,
+            "efforts": infer_model_efforts(mid, m),
+            "vision": "image" in modalities,
         })
     return models

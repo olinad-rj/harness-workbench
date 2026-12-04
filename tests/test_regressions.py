@@ -1093,6 +1093,153 @@ class DeepAIAuthTests(unittest.TestCase):
                 self.assertIn("1: oi", mcp_pc_control._exec_tool("read_file", {"path": str(target_file)}))
                 self.assertIn("hello.txt", mcp_pc_control._exec_tool("list_dir", {"path": td}))
 
+    def test_opencode_sidecar_endpoint_and_headers(self):
+        from harness import upstream
+        handler = proxy.ProxyRequestHandler.__new__(proxy.ProxyRequestHandler)
+        app_cfg = {
+            "providers": {
+                "opencode": {
+                    "authMode": "sidecar",
+                    "sidecarPort": 9223,
+                    "sidecarPassword": "pw123",
+                    "sessionId": "ses_abc",
+                    "apiKey": "",
+                }
+            }
+        }
+        endpoint, api_key = handler._resolve_target_endpoint("opencode", app_cfg)
+        self.assertEqual(endpoint, "http://127.0.0.1:9223/api/session/ses_abc/prompt")
+        self.assertEqual(api_key, "")
+
+        with patch("harness.upstream.load_app_config", return_value=app_cfg):
+            headers, out_payload = upstream.prepare_request(endpoint, "", {"model": "big-pickle", "messages": []}, "opencode/big-pickle")
+        self.assertEqual(headers.get("Content-Type"), "application/json")
+        self.assertTrue(headers.get("Authorization", "").startswith("Basic "))
+        self.assertNotIn("tools", out_payload)
+
+    def test_record_token_usage_is_thread_safe(self):
+        import concurrent.futures
+        from harness import config_manager as cfg_mod
+        with tempfile.TemporaryDirectory() as td:
+            usage_path = Path(td) / "usage.json"
+            with patch.object(cfg_mod, "USAGE_FILE", usage_path):
+                with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+                    futs = [pool.submit(cfg_mod.record_token_usage, "deepai", "glm-5.3-flash", 10, 5) for _ in range(18)]
+                    for f in futs:
+                        f.result()
+                usage = cfg_mod.get_token_usage()
+                self.assertEqual(usage["total_requests"], 18)
+                self.assertEqual(usage["total_tokens"], 270)
+                self.assertEqual(usage["by_provider"]["deepai"], 270)
+
+    def test_stop_old_proxy_uses_replace_errors_and_tree_kill(self):
+        from harness import codex_sync
+        fake_netstat = "Conex\ufffdes ativas\n  TCP    127.0.0.1:10100        0.0.0.0:0              LISTENING       42424\n"
+        with patch("harness.codex_sync.subprocess.check_output", return_value=fake_netstat) as mock_out, \
+             patch("harness.codex_sync._is_fcf_process", return_value=True), \
+             patch("harness.codex_sync.subprocess.run") as mock_run:
+            codex_sync.stop_old_proxy()
+        self.assertEqual(mock_out.call_args.kwargs.get("errors"), "replace")
+        mock_run.assert_called_once()
+        self.assertIn("/T", mock_run.call_args.args[0])
+        self.assertIn("42424", mock_run.call_args.args[0])
+
+    def test_failover_exhausted_propagates_context_length_exceeded(self):
+        handler = proxy.ProxyRequestHandler.__new__(proxy.ProxyRequestHandler)
+        captured = {}
+        handler._send_json_error = lambda code, msg, error_code=None: captured.update(code=code, msg=msg, error_code=error_code)
+        handler._send_failover_exhausted("deepai/claude-haiku-5-5: HTTP 400: This conversation exceeds the context window.", "Falha")
+        self.assertEqual(captured["code"], 400)
+        self.assertEqual(captured["error_code"], "context_length_exceeded")
+
+    def test_effort_discovery_catalog_and_upstream_mapping(self):
+        from harness import config_manager as cfg_mod
+        from harness import upstream
+
+        self.assertEqual(cfg_mod.infer_model_efforts("custom-plain", {"reasoning": False}), [])
+        self.assertEqual(cfg_mod.infer_model_efforts("custom-thinker", {"reasoning": True}), ["low", "medium", "high"])
+        self.assertEqual(
+            cfg_mod.infer_model_efforts("openrouter/foo", {"supported_parameters": ["reasoning"]}),
+            ["low", "medium", "high"],
+        )
+        self.assertEqual(
+            cfg_mod.infer_model_efforts("deepseek-v4.1-flash", {"reasoning": True}),
+            ["low", "medium", "high", "xhigh"],
+        )
+
+        # OpenRouter uses nested reasoning.effort
+        _, or_payload = upstream.prepare_request(
+            "https://openrouter.ai/api/v1/chat/completions", "k",
+            {"model": "m", "messages": [], "reasoning": {"effort": "xhigh"}}, "openrouter/m"
+        )
+        self.assertEqual(or_payload.get("reasoning"), {"effort": "xhigh"})
+        self.assertNotIn("reasoning_effort", or_payload)
+
+        # NVIDIA maps xhigh->high and none->enable_thinking=False
+        _, nv_high = upstream.prepare_request(
+            "https://integrate.api.nvidia.com/v1/chat/completions", "k",
+            {"model": "nvidia/nemotron-3-ultra-550b-a55b", "messages": [], "reasoning_effort": "xhigh"}, "nvidia/m"
+        )
+        self.assertEqual(nv_high.get("reasoning_effort"), "high")
+        _, nv_none = upstream.prepare_request(
+            "https://integrate.api.nvidia.com/v1/chat/completions", "k",
+            {"model": "nvidia/nemotron-3-ultra-550b-a55b", "messages": [], "reasoning_effort": "none"}, "nvidia/m"
+        )
+        self.assertNotIn("reasoning_effort", nv_none)
+        self.assertEqual(nv_none.get("chat_template_kwargs", {}).get("enable_thinking"), False)
+
+        # DeepAI maps xhigh->high in reasoning_effort
+        _, da_payload = upstream.prepare_request(
+            "https://api.deepai.org/deepai_code/chat/completions", "k",
+            {"model": "glm-5.3-flash", "messages": [], "reasoning": {"effort": "xhigh"}}, "deepai/glm-5.3-flash"
+        )
+        self.assertEqual(da_payload.get("reasoning_effort"), "high")
+        self.assertTrue(upstream.is_reasoning_param_error(400, "Unknown field: reasoning_effort"))
+        self.assertFalse(upstream.is_reasoning_param_error(400, "This conversation exceeds the context window."))
+
+    def test_super_fallback_skips_to_matching_effort_and_falls_back_to_closest(self):
+        from harness.routing import prioritize_targets_for_effort
+        targets = [
+            {"provider": "deepai", "model": "plain-model", "efforts": []},
+            {"provider": "deepai", "model": "mid-model", "efforts": ["low", "medium"]},
+            {"provider": "nvidia", "model": "high-model", "efforts": ["low", "medium", "high"]},
+            {"provider": "openrouter", "model": "xhigh-model", "efforts": ["low", "medium", "high", "xhigh"]},
+        ]
+        ordered = prioritize_targets_for_effort(targets, "xhigh")
+        self.assertEqual([t["model"] for t in ordered], ["xhigh-model", "high-model", "mid-model", "plain-model"])
+        self.assertEqual([t["resolved_effort"] for t in ordered], ["xhigh", "high", "medium", None])
+
+        # When requested effort is 'max' and nobody has 'max', falls back to closest ('xhigh' -> 'high' -> 'medium' -> None)
+        ordered_max = prioritize_targets_for_effort(targets, "max")
+        self.assertEqual([t["model"] for t in ordered_max], ["xhigh-model", "high-model", "mid-model", "plain-model"])
+        self.assertEqual([t["resolved_effort"] for t in ordered_max], ["xhigh", "high", "medium", None])
+
+    def test_mcp_multiagent_balances_active_providers_and_forwards_effort(self):
+        import mcp_multiagent
+        fake_cfg = {
+            "multiAgentsEnabled": True,
+            "providers": {
+                "deepai": {"enabled": True, "apiKey": "dc_ok"},
+                "nvidia": {"enabled": False, "apiKey": ""},
+                "openrouter": {"enabled": True, "apiKey": "or_ok"},
+            },
+        }
+        seen_calls = []
+
+        def fake_call(model_id, role_name, task, effort=None):
+            seen_calls.append((model_id, role_name, effort))
+            return f"ok:{model_id}:{effort}"
+
+        with patch("mcp_multiagent._read_workbench_config", return_value=fake_cfg), \
+             patch("mcp_multiagent.call_single_provider", side_effect=fake_call):
+            out = mcp_multiagent.execute_parallel([
+                {"role": "auto", "task": "t1", "effort": "high"},
+                {"role": "auto", "task": "t2", "effort": "xhigh"},
+            ])
+        self.assertIn("ok:openrouter/fallback:high", out)
+        self.assertIn("ok:deepai/fallback:xhigh", out)
+        self.assertEqual({m for m, _, _ in seen_calls}, {"openrouter/fallback", "deepai/fallback"})
+
 
 if __name__ == '__main__':
     unittest.main()
