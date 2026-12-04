@@ -180,7 +180,11 @@ def build_codex_catalog():
     fcf_models = []
     seen_slugs = set()
 
-    def _make_codex_entry(slug: str, display: str, desc: str, context: int):
+    def _supports_vision(model_id: str) -> bool:
+        low = model_id.lower()
+        return any(tag in low for tag in ("-vl", "omni", "vision", "gemma-3", "gemma-4", "llama-4", "pixtral", "mistral-large-4"))
+
+    def _make_codex_entry(slug: str, display: str, desc: str, context: int, vision: bool = False):
         item = copy.deepcopy(template)
         item.update(
             slug=slug,
@@ -191,8 +195,8 @@ def build_codex_catalog():
             supported_in_api=True,
             context_window=context,
             max_context_window=context,
-            input_modalities=['text'],
-            supports_image_detail_original=False,
+            input_modalities=['text', 'image'] if vision else ['text'],
+            supports_image_detail_original=vision,
             supports_search_tool=False,
             supports_experimental_context=False,
             use_responses_lite=False,
@@ -210,8 +214,9 @@ def build_codex_catalog():
         provider = slug.split('/')[0]
         targets = build_super_fallback_chain(enabled, cfg) if provider == 'super' else get_provider_targets(provider, cfg['providers'][provider].get('selectedModels'))
         context = max([int(t.get('ctx', 32768)) for t in targets]) if targets else 131072
+        has_vision = any(_supports_vision(t.get('model', '')) for t in targets)
         seen_slugs.add(slug)
-        fcf_models.append(_make_codex_entry(slug, f"{display} ({format_ctx_label(context)})" if 'ctx' in (targets[0] if targets else {}) else display, 'FCF — Fallback gratuito inteligente', context))
+        fcf_models.append(_make_codex_entry(slug, f"{display} ({format_ctx_label(context)})" if 'ctx' in (targets[0] if targets else {}) else display, 'FCF — Fallback gratuito inteligente', context, vision=has_vision))
 
     # 2. Modelos Puros (individuais) com prefixo '<provedor>/<modelo>' e janela de contexto real
     for p in enabled:
@@ -228,7 +233,8 @@ def build_codex_catalog():
                 pub_id,
                 f"{pub_id} ({format_ctx_label(ctx)})",
                 f"FCF — Modelo Puro ({t.get('name', pub_id)})",
-                ctx
+                ctx,
+                vision=_supports_vision(t['model']),
             ))
 
     # Retorna os modelos FCF na frente + TODOS os modelos originais da OpenAI preservados

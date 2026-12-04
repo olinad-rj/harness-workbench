@@ -976,6 +976,23 @@ class CodexSubagentAndBridgeTests(unittest.TestCase):
             AVAILABLE_MODELS["nvidia"] = orig_nv
             AVAILABLE_MODELS["openrouter"] = orig_or
 
+    def test_responses_input_image_translates_to_chat_image_url(self):
+        messages = proxy.parse_responses_to_chat_messages({
+            "input": [{
+                "type": "message",
+                "role": "user",
+                "content": [
+                    {"type": "input_text", "text": "O que tem nessa tela?"},
+                    {"type": "input_image", "image_url": "data:image/png;base64,AAAA", "detail": "high"},
+                ],
+            }]
+        })
+        self.assertEqual(len(messages), 1)
+        self.assertEqual(messages[0]["content"], [
+            {"type": "text", "text": "O que tem nessa tela?"},
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA", "detail": "high"}},
+        ])
+
 
 if __name__ == '__main__':
     unittest.main()

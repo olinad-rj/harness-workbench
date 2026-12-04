@@ -16,22 +16,39 @@ def _shorten_wire_name(name: str) -> str:
     return name
 
 
-def _extract_text_parts(content: Any, reject_media: bool = True) -> str:
-    if isinstance(content, list):
-        text_accum = []
-        for part in content:
-            if isinstance(part, dict):
-                p_type = part.get("type", "")
-                if p_type in ("input_text", "text", "output_text"):
-                    text_accum.append(part.get("text", ""))
-                elif p_type == "encrypted_content":
-                    continue
-                elif p_type in ("input_image", "input_file") and reject_media:
-                    raise ValueError("Este fallback aceita somente texto; imagem/arquivo nao pode ser descartado silenciosamente")
-            elif isinstance(part, str):
-                text_accum.append(part)
-        return "\n".join(text_accum)
-    return str(content) if content is not None else ""
+def _extract_message_content(content: Any) -> str | list[dict[str, Any]]:
+    """Extrai conteúdo multimodal (texto + input_image/image_url) para Chat Completions."""
+    if not isinstance(content, list):
+        return str(content) if content is not None else ""
+
+    parts: list[dict[str, Any]] = []
+    has_image = False
+    for part in content:
+        if isinstance(part, str):
+            parts.append({"type": "text", "text": part})
+        elif isinstance(part, dict):
+            p_type = part.get("type", "")
+            if p_type in ("input_text", "text", "output_text"):
+                parts.append({"type": "text", "text": part.get("text", "")})
+            elif p_type == "encrypted_content":
+                continue
+            elif p_type in ("input_image", "image_url"):
+                img = part.get("image_url") or part.get("url")
+                if isinstance(img, str) and img:
+                    img_obj: dict[str, Any] = {"url": img}
+                    if part.get("detail"):
+                        img_obj["detail"] = part["detail"]
+                    parts.append({"type": "image_url", "image_url": img_obj})
+                    has_image = True
+                elif isinstance(img, dict) and img.get("url"):
+                    parts.append({"type": "image_url", "image_url": img})
+                    has_image = True
+            elif p_type == "input_file":
+                raise ValueError("Este fallback aceita somente texto e imagens; input_file nao pode ser descartado silenciosamente")
+
+    if not has_image:
+        return "\n".join(p["text"] for p in parts if p.get("type") == "text")
+    return parts
 
 
 def parse_responses_to_chat_messages(payload: dict[str, Any]) -> list[dict[str, Any]]:
@@ -65,13 +82,13 @@ def parse_responses_to_chat_messages(payload: dict[str, Any]) -> list[dict[str, 
 
         if item_type == "message":
             role = item.get("role", "user")
-            content_str = _extract_text_parts(item.get("content", ""), reject_media=True)
-            messages.append({"role": "system" if role == "developer" else role, "content": content_str})
+            content_val = _extract_message_content(item.get("content", ""))
+            messages.append({"role": "system" if role == "developer" else role, "content": content_val})
 
         elif item_type == "agent_message":
-            content_str = _extract_text_parts(item.get("content", ""), reject_media=False)
-            if content_str.strip():
-                messages.append({"role": "user", "content": content_str})
+            content_val = _extract_message_content(item.get("content", ""))
+            if (isinstance(content_val, str) and content_val.strip()) or (isinstance(content_val, list) and content_val):
+                messages.append({"role": "user", "content": content_val})
 
         elif item_type == "tool_search_call":
             call_id = item.get("call_id") or f"call_{uuid.uuid4().hex[:12]}"
