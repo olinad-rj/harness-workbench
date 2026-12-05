@@ -698,10 +698,11 @@ def main():
             except Exception:
                 pass
             return
-        # Inicia o proxy nativo embutido e sincroniza o Codex no boot
+        # Inicia o proxy nativo embutido e sincroniza Codex + DeepSeek Harness no boot
         ok, msg = restart_proxy_service()
         if not ok:
             raise RuntimeError(msg)
+        threading.Thread(target=_sync_all, daemon=True).start()
 
         api = AppAPI()
         threading.Thread(target=_refresh_free_models_loop, daemon=True).start()

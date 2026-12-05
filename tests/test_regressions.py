@@ -1240,6 +1240,34 @@ class DeepAIAuthTests(unittest.TestCase):
         self.assertIn("ok:deepai/fallback:xhigh", out)
         self.assertEqual({m for m, _, _ in seen_calls}, {"openrouter/fallback", "deepai/fallback"})
 
+    def test_smart_analyze_falls_back_to_latency_ranking_on_judge_timeout(self):
+        from harness.config_manager import AVAILABLE_MODELS, smart_analyze_and_reorder_models
+        cfg = {
+            "providers": {
+                "deepai": {"enabled": True, "apiKey": "dc_k", "selectedModels": ["glm-5.3-flash", "gpt-6-luna"]},
+            },
+            "superFallbackOrder": [],
+        }
+        orig_da = list(AVAILABLE_MODELS["deepai"])
+        AVAILABLE_MODELS["deepai"] = [
+            {"id": "glm-5.3-flash", "name": "GLM", "ctx": 320000, "max_out": 131072, "tier": 1},
+            {"id": "gpt-6-luna", "name": "Luna", "ctx": 320000, "max_out": 128000, "tier": 1},
+        ]
+        try:
+            with (
+                patch("harness.config_manager.discover_provider_models", return_value={"success": True, "totalAdded": 0}),
+                patch("harness.config_manager._probe_candidates_latency", return_value={"deepai::gpt-6-luna": 120.0, "deepai::glm-5.3-flash": 450.0}),
+                patch("harness.codex_sync.restart_proxy_service", return_value=(True, "ok")),
+                patch("harness.config_manager._call_judge_proxy", return_value={"success": False, "error": "timed out"}),
+                patch("harness.config_manager.save_app_config"),
+            ):
+                res = smart_analyze_and_reorder_models(app_cfg=cfg)
+                self.assertTrue(res["success"])
+                self.assertIn("auto-fallback", res["judge"])
+                self.assertEqual(res["order"], ["deepai::gpt-6-luna", "deepai::glm-5.3-flash"])
+        finally:
+            AVAILABLE_MODELS["deepai"] = orig_da
+
 
 if __name__ == '__main__':
     unittest.main()

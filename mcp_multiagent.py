@@ -408,7 +408,7 @@ def handle_request(req: dict) -> dict | None:
                 "capabilities": {"tools": {}},
                 "serverInfo": {
                     "name": "fcf-multiagent",
-                    "version": "1.0.3"
+                    "version": "1.0.4"
                 }
             }
         }

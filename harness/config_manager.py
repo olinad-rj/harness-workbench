@@ -854,8 +854,9 @@ def _call_judge_proxy(alias: str, prompt: str, timeout: float = 90.0) -> dict[st
     payload = {
         "model": alias,
         "messages": [{"role": "user", "content": prompt}],
-        "max_tokens": 8192,
+        "max_tokens": 4096,
         "temperature": 0.1,
+        "reasoning_effort": "low",
     }
     req = urllib.request.Request(
         "http://127.0.0.1:10100/v1/chat/completions",
@@ -982,25 +983,15 @@ def smart_analyze_and_reorder_models(app_cfg: Optional[dict[str, Any]] = None) -
 
     judge_aliases: list[str] = []
     if provs_cfg.get("nvidia", {}).get("enabled") and provs_cfg.get("nvidia", {}).get("apiKey"):
-        judge_aliases.extend([
-            "nvidia/fallback",
-            "nvidia::nvidia/nemotron-3-ultra-550b-a55b",
-            "nvidia::nvidia/nemotron-3-super-120b-a12b",
-        ])
+        judge_aliases.append("nvidia/fallback")
     if provs_cfg.get("deepai", {}).get("enabled") and provs_cfg.get("deepai", {}).get("apiKey"):
-        judge_aliases.extend([
-            "deepai/fallback",
-            "deepai::glm-5.3-flash",
-            "deepai::deepseek-v4.1-flash",
-        ])
-    if provs_cfg.get("openrouter", {}).get("enabled") and provs_cfg.get("openrouter", {}).get("apiKey"):
-        judge_aliases.extend([
-            "openrouter::nvidia/nemotron-3-ultra-550b-a55b:free",
-            "openrouter/fallback",
-        ])
-    if provs_cfg.get("hermes", {}).get("enabled") and provs_cfg.get("hermes", {}).get("apiKey"):
-        judge_aliases.append("hermes/fallback")
+        judge_aliases.append("deepai/fallback")
     judge_aliases.append("super/fallback")
+    for p in ("openrouter", "hermes", "opencode"):
+        if provs_cfg.get(p, {}).get("enabled") and provs_cfg.get(p, {}).get("apiKey"):
+            judge_aliases.append(f"{p}/fallback")
+    # Remove duplicatas preservando a ordem
+    judge_aliases = list(dict.fromkeys(judge_aliases))
 
     last_err = "Nenhum provedor ativo para julgar os modelos."
     ranked_keys: list[str] = []
@@ -1008,7 +999,8 @@ def smart_analyze_and_reorder_models(app_cfg: Optional[dict[str, Any]] = None) -
     for idx, alias in enumerate(judge_aliases):
         pct = min(85, 50 + idx * 8)
         _set_analyze_progress(pct, "3/4", f"Julgando {len(candidates)} modelos em lote ({alias})...")
-        res = _call_judge_proxy(alias, prompt, timeout=25.0)
+        call_timeout = 60.0 if alias == "super/fallback" else 40.0
+        res = _call_judge_proxy(alias, prompt, timeout=call_timeout)
         if res.get("success") and res.get("reply"):
             ranked_keys = _extract_judge_keys(res["reply"], valid_keys)
             if ranked_keys:
@@ -1020,8 +1012,19 @@ def smart_analyze_and_reorder_models(app_cfg: Optional[dict[str, Any]] = None) -
             last_err = res.get("error") or last_err
 
     if not ranked_keys:
-        _set_analyze_progress(100, "erro", last_err, running=False)
-        return {"success": False, "message": f"Falha na auto-análise: {last_err}"}
+        # Fallback determinístico local se todos os juízes derem timeout/erro:
+        # ordena por menor latência medida, maior janela de contexto e maior max_out.
+        ordered = sorted(
+            candidates,
+            key=lambda c: (
+                0 if c.get("latency_ms") is not None else 1,
+                c.get("latency_ms") if c.get("latency_ms") is not None else 999999,
+                -int(c.get("ctx") or 0),
+                -int(c.get("max_out") or 0),
+            ),
+        )
+        ranked_keys = [c["key"] for c in ordered]
+        used_judge = f"auto-fallback (latência + contexto; juiz: {last_err})"
 
     _set_analyze_progress(90, "4/4", f"Aplicando ranking ({len(ranked_keys)} modelos) e sincronizando...")
     by_prov: dict[str, list[str]] = {p: [] for p in target_provs}

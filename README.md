@@ -1,8 +1,15 @@
 # Harness Workbench
 
-Versão 1.0.3.
+Versão 1.0.4.
 
 Proxy local de failover entre provedores gratuitos (NVIDIA NIM, OpenRouter, Nous Hermes, OpenCode Zen, DeepAI Code), com interface desktop em pywebview.
+
+### Novidades e Correções da Versão 1.0.4
+
+- **Julgador sem timeout (`config_manager.py`)**:
+  - `_call_judge_proxy` passa `reasoning_effort: "low"` e `max_tokens: 4096` com timeouts maiores (`60s` para `super/fallback`, `40s` para provedores individuais), além de fallback determinístico por latência/contexto caso todos os juízes falhem.
+- **Conexão Codex + DeepSeek Harness (`app_webview.py`, `codex_sync.py`)**:
+  - Sincronização automática de Codex e DeepSeek Harness em background no boot e relato completo de falhas em `sync_and_restart_codex()`.
 
 ### Novidades e Correções da Versão 1.0.3
 

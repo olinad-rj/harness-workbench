@@ -613,10 +613,11 @@ def sync_and_restart_codex():
     ok_dsh, msg_dsh = sync_deepseek_harness()
     if ok_codex and ok_dsh:
         return True, "Codex e DeepSeek Harness sincronizados com sucesso (Fallbacks + Modelos Puros + Multi-Agentes)!"
-    elif ok_codex:
-        return True, msg_codex
-    else:
-        return False, msg_codex
+    if not ok_codex and not ok_dsh:
+        return False, f"Codex: {msg_codex} | DSH: {msg_dsh}"
+    if not ok_codex:
+        return False, f"Codex: {msg_codex} (DSH OK)"
+    return False, f"DSH: {msg_dsh} (Codex OK)"
 
 
 
