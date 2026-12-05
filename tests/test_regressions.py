@@ -95,7 +95,11 @@ class ProxyTests(unittest.TestCase):
 
     def test_health_has_length_and_version(self):
         with urllib.request.urlopen(self.base + '/healthz', timeout=2) as response:
-            self.assertEqual(json.load(response)['version'], proxy.PROXY_VERSION)
+            data = json.load(response)
+            self.assertEqual(data['version'], proxy.PROXY_VERSION)
+            self.assertEqual(data['mcp']['transport'], 'stdio')
+            self.assertFalse(data['mcp']['served_by_proxy'])
+            self.assertIn('/v1/responses', data['endpoints'])
 
     def test_json_usage(self):
         data = json.loads(self.request({'model': 'fcf-super-fallback', 'input': 'oi', 'stream': False}))

@@ -45,7 +45,7 @@ from typing import Any, Dict, Optional
 
 from harness.config_manager import load_app_config, get_exposed_api_models
 
-PROXY_VERSION = "1.0.4"
+PROXY_VERSION = "1.0.5"
 
 
 class ThreadingHTTPServer(socketserver.ThreadingMixIn, HTTPServer):
@@ -99,7 +99,28 @@ class ProxyRequestHandler(BaseHTTPRequestHandler):
             return
         # Health check endpoint
         if self.path in ("/healthz", "/health"):
-            body = json.dumps({'status': 'ok', 'proxy': 'free-codex-fallback-native', 'version': PROXY_VERSION, 'capabilities': ['responses', 'tools', 'sse']}).encode()
+            try:
+                cfg = load_app_config()
+            except Exception:
+                cfg = {}
+            mcp_servers = []
+            if cfg.get("multiAgentsEnabled", True):
+                mcp_servers.append("fcf_multiagent")
+            if cfg.get("pcControlEnabled", False):
+                mcp_servers.append("fcf_pc_control")
+            body = json.dumps({
+                'status': 'ok',
+                'proxy': 'free-codex-fallback-native',
+                'version': PROXY_VERSION,
+                'capabilities': ['responses', 'tools', 'sse'],
+                'endpoints': ['/healthz', '/v1/models', '/v1/chat/completions', '/v1/responses'],
+                'mcp': {
+                    'transport': 'stdio',
+                    'served_by_proxy': False,
+                    'configured_in_clients': ['~/.codex/config.toml', '~/.dsh/cordis.patch.yml'],
+                    'enabled_servers': mcp_servers,
+                },
+            }).encode()
             self.send_response(200)
             self.send_header('Content-Type', 'application/json')
             self.send_header('Content-Length', str(len(body)))

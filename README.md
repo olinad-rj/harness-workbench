@@ -1,8 +1,13 @@
 # Harness Workbench
 
-Versão 1.0.4.
+Versão 1.0.5.
 
 Proxy local de failover entre provedores gratuitos (NVIDIA NIM, OpenRouter, Nous Hermes, OpenCode Zen, DeepAI Code), com interface desktop em pywebview.
+
+### Novidades e Correções da Versão 1.0.5
+
+- **Descoberta de endpoints e MCP no `/healthz` (`proxy_server.py`)**:
+  - `/healthz` e `/health` agora expõem `endpoints` e `mcp` (`transport: "stdio"`, `served_by_proxy: false`, `configured_in_clients`, `enabled_servers`), orientando clientes e IAs sobre onde os servidores MCP são registrados.
 
 ### Novidades e Correções da Versão 1.0.4
 
