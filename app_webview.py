@@ -83,7 +83,7 @@ class AppAPI:
         
         enabled_provs = [
             p for p, data in providers.items()
-            if data.get("enabled") and (data.get("apiKey") or (p == "deepai" and data.get("deviceId")))
+            if data.get("enabled") and data.get("apiKey")
         ]
         super_chain = build_super_fallback_chain(enabled_provs, cfg)
         chain_names = [f"{t.get('prov_key', t['provider'])}/{t['name']}" for t in super_chain]

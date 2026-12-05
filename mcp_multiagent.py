@@ -42,7 +42,7 @@ def _get_active_balanced_providers() -> list[tuple[str, str, str]]:
     for item in BALANCED_PROVIDERS:
         p_key = item[0]
         p_cfg = provs.get(p_key) or {}
-        if p_cfg.get("enabled") and (p_cfg.get("apiKey") or (p_key == "deepai" and p_cfg.get("deviceId"))):
+        if p_cfg.get("enabled") and p_cfg.get("apiKey"):
             active.append(item)
     return active or list(BALANCED_PROVIDERS)
 

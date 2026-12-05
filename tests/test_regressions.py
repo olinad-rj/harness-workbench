@@ -1272,6 +1272,76 @@ class DeepAIAuthTests(unittest.TestCase):
         finally:
             AVAILABLE_MODELS["deepai"] = orig_da
 
+    def test_sse_client_disconnect_during_partial_tool_call_is_clean(self):
+        import io
+        from harness.responses_bridge import ResponseBridge
+        handler = proxy.ProxyRequestHandler.__new__(proxy.ProxyRequestHandler)
+        handler._stream_started = True
+        handler._failed_providers = set()
+        handler._request_deadline = 9999999999.0
+        handler._last_failover_err = ""
+        handler.close_connection = False
+        handler.send_response = lambda *a, **kw: None
+        handler.send_header = lambda *a, **kw: None
+        handler.end_headers = lambda *a, **kw: None
+
+        class BrokenWriter:
+            def __init__(self):
+                self.calls = 0
+            def write(self, data):
+                self.calls += 1
+                if self.calls >= 2:
+                    raise BrokenPipeError("client disconnected")
+            def flush(self):
+                pass
+
+        handler.wfile = BrokenWriter()
+        raw_sse = (
+            b'data: {"id":"1","choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"read_file","arguments":"{\\"path\\":"}}]}}]}\n\n'
+            b'data: {"id":"1","choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\\"x.py\\"}"}}]},"finish_reason":"tool_calls"}]}\n\n'
+            b'data: [DONE]\n\n'
+        )
+        fake_upstream = io.BytesIO(raw_sse)
+        fake_upstream.status = 200
+        fake_upstream.headers = {"Content-Type": "text/event-stream"}
+
+        with patch("urllib.request.urlopen", return_value=fake_upstream):
+            ok = handler._forward_responses_bridge(
+                "https://api.example.com/v1/chat/completions",
+                "k",
+                {"model": "m", "messages": [{"role": "user", "content": "hi"}], "stream": True},
+                "super/fallback",
+                True,
+                "nvidia/m",
+            )
+        self.assertTrue(ok)
+        self.assertTrue(handler.close_connection)
+
+    def test_mcp_parallel_subagents_multistep_tool_loop_with_effort(self):
+        import mcp_multiagent
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "cfg.txt").write_text("TOKEN_OK\n", encoding="utf-8")
+            fake_cfg = {
+                "multiAgentsEnabled": True,
+                "providers": {"deepai": {"enabled": True, "apiKey": "dc_ok"}},
+            }
+            seen_efforts = []
+            step_calls = [
+                {"choices": [{"message": {"content": "", "tool_calls": [{"id": "t1", "type": "function", "function": {"name": "read_file", "arguments": json.dumps({"path": str(root / "cfg.txt")})}}]}}]},
+                {"choices": [{"message": {"content": "Arquivo contem TOKEN_OK"}}]},
+            ]
+
+            def fake_post(payload):
+                seen_efforts.append(payload.get("reasoning_effort"))
+                return step_calls.pop(0)
+
+            with patch("mcp_multiagent._read_workbench_config", return_value=fake_cfg), \
+                 patch("mcp_multiagent._post_proxy", side_effect=fake_post):
+                out = mcp_multiagent.execute_parallel([{"role": "auto", "task": "Leia cfg.txt", "effort": "high"}])
+            self.assertIn("Arquivo contem TOKEN_OK", out)
+            self.assertEqual(seen_efforts, ["high", "high"])
+
 
 if __name__ == '__main__':
     unittest.main()
