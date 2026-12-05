@@ -1,8 +1,12 @@
 # Harness Workbench
 
-Versão 1.0.5.
+Versão 1.0.6.
 
 Proxy local de failover entre provedores gratuitos (NVIDIA NIM, OpenRouter, Nous Hermes, OpenCode Zen, DeepAI Code), com interface desktop em pywebview.
+
+### Novidades e Correções da Versão 1.0.6
+
+- **Bump de release `1.0.6`**: alinhamento de versão entre proxy (`PROXY_VERSION`), servidor MCP (`fcf-multiagent`), interface (`ui/index.html`) e executável distribuído (`dist/Harness Workbench.exe`).
 
 ### Novidades e Correções da Versão 1.0.5
 
