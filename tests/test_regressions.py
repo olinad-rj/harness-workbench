@@ -1342,6 +1342,20 @@ class DeepAIAuthTests(unittest.TestCase):
             self.assertIn("Arquivo contem TOKEN_OK", out)
             self.assertEqual(seen_efforts, ["high", "high"])
 
+    def test_hermes_invalid_grant_clears_revoked_tokens(self):
+        import base64
+        from harness import hermes_auth
+        hermes_auth._last_failed_refresh_time = 0.0
+        expired_payload = base64.urlsafe_b64encode(b'{"exp":1000}').decode().rstrip("=")
+        cfg = {"providers": {"hermes": {"enabled": True, "apiKey": f"h.{expired_payload}.s", "refreshToken": "dead_rt"}}}
+        with patch("harness.hermes_auth.refresh_nous_access_token", return_value={"error": "invalid_grant"}), \
+             patch("harness.config_manager.save_app_config") as mock_save:
+            tok = hermes_auth.ensure_valid_hermes_token(cfg)
+        self.assertEqual(tok, "")
+        self.assertEqual(cfg["providers"]["hermes"]["refreshToken"], "")
+        self.assertEqual(cfg["providers"]["hermes"]["apiKey"], "")
+        mock_save.assert_called_once()
+
 
 if __name__ == '__main__':
     unittest.main()

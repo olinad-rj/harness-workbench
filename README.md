@@ -1,8 +1,17 @@
 # Harness Workbench
 
-Versão 1.0.6.
+Versão 1.0.7.
 
 Proxy local de failover entre provedores gratuitos (NVIDIA NIM, OpenRouter, Nous Hermes, OpenCode Zen, DeepAI Code), com interface desktop em pywebview.
+
+### Novidades e Correções da Versão 1.0.7
+
+- **OAuth Nous/Hermes (`hermes_auth.py`, `ui/app.js`)**:
+  - Tratamento de `invalid_grant` (HTTP 400/401) ao renovar token revogado, limpando `refreshToken`/`apiKey` para interromper loops e liberar a re-autenticação na UI.
+  - Polling de 6s (`refreshState`) preserva a caixa de login OAuth aberta durante o fluxo ativo no Hermes e DeepAI.
+- **Consistência DeepAI & Cobertura (`app_webview.py`, `mcp_multiagent.py`, `tests/test_regressions.py`)**:
+  - Regra unificada exigindo `apiKey` para considerar o DeepAI ativo em todos os módulos.
+  - Testes adicionados para desconexão de cliente durante `tool_calls` fragmentado em SSE e execução multi-step do MCP multi-agente com `effort`.
 
 ### Novidades e Correções da Versão 1.0.6
 

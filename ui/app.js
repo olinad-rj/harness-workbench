@@ -921,7 +921,7 @@ document.addEventListener("keydown", (e) => {
         
         const connectedBox = document.getElementById("hermesConnectedBox");
         const authBox = document.getElementById("hermesAuthBox");
-        if (connectedBox && authBox) {
+        if (connectedBox && authBox && !currentNousDeviceCode) {
           if (hm.hasKey) {
             connectedBox.style.display = "block";
             authBox.style.display = "none";
@@ -966,7 +966,7 @@ document.addEventListener("keydown", (e) => {
         const daAuthBox = document.getElementById("deepaiAuthBox");
         const daConnLabel = document.getElementById("deepaiConnectedLabel");
         const daConnSub = document.getElementById("deepaiConnectedSub");
-        if (daConnBox && daAuthBox) {
+        if (daConnBox && daAuthBox && !currentDeepAIEnrollmentId) {
           if (da.hasKey) {
             daConnBox.style.display = "block";
             daAuthBox.style.display = "none";

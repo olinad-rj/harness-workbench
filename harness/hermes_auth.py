@@ -144,7 +144,7 @@ def refresh_nous_access_token(refresh_token: str, portal_base_url: str = NOUS_PO
     )
 
     try:
-        with urllib.request.urlopen(req, timeout=3) as resp:
+        with urllib.request.urlopen(req, timeout=5) as resp:
             payload = json.loads(resp.read().decode("utf-8"))
             access_token = payload.get("access_token")
             if access_token:
@@ -152,6 +152,15 @@ def refresh_nous_access_token(refresh_token: str, portal_base_url: str = NOUS_PO
                     "access_token": access_token,
                     "refresh_token": payload.get("refresh_token") or refresh_token,
                 }
+    except urllib.error.HTTPError as exc:
+        body = ""
+        try:
+            body = exc.read().decode("utf-8", errors="replace")
+        except Exception:
+            pass
+        logger.warning(f"Falha ao renovar token da Nous: HTTP {exc.code} {body[:140]}")
+        if exc.code in (400, 401) and "invalid_grant" in body.lower():
+            return {"error": "invalid_grant"}
     except Exception as exc:
         logger.warning(f"Falha ao renovar token da Nous: {exc}")
     return None
@@ -204,6 +213,13 @@ def ensure_valid_hermes_token(app_cfg: dict) -> str:
             from harness.config_manager import save_app_config
             save_app_config(app_cfg)
             return new_tokens["access_token"]
+        elif new_tokens and new_tokens.get("error") == "invalid_grant":
+            # Refresh token revogado: limpa para parar o loop de HTTP 400 e pedir re-autenticação na UI
+            hermes_data["refreshToken"] = ""
+            hermes_data["apiKey"] = ""
+            from harness.config_manager import save_app_config
+            save_app_config(app_cfg)
+            return ""
         else:
             _last_failed_refresh_time = time.time()
     return token
